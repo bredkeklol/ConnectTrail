@@ -1,0 +1,1 @@
+ALTER TABLE `club_profiles` ADD `manager_name` text DEFAULT '' NOT NULL;

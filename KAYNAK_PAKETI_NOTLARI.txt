@@ -1,0 +1,9 @@
+ConnectTrail — Tam Kaynak Paketi
+Uygulama sürümü: 636 (ConnectTrail v636 · kaynak paketi v215)
+
+İçerik: Web uygulaması, API uçları, Supabase şema/migration dosyaları, testler ve kurulum yapılandırmaları.
+Kullanıcı hesapları, yürüyüş kayıtları/veritabanı dökümü, .env dosyaları ve sunucu gizli anahtarları pakette yoktur. Supabase istemci bağlantı bilgileri uygulamanın çalışması için gereken herkese açık publishable anahtardır.
+
+Kurulum: Node.js 22.13 veya üstü gerekir. Paketi açtıktan sonra `npm ci`, ardından kontroller için `npm test` çalıştırın. Uygulamayı yerelde çalıştırmak için `npm run dev` kullanılır. Canlı API işlevleri için Cloudflare D1 (DB) ve R2 (BUCKET) bağlamaları ile ortam gizli anahtarları ayrıca yapılandırılmalıdır (CLUB_OWNER_EMAIL, CLUB_DATA_ENCRYPTION_KEY, isteğe bağlı MAPBOX_ACCESS_TOKEN). Ayrıntılar README.md dosyasındadır.
+
+iOS ve Android için ayrı yerel Xcode/Gradle proje klasörleri bu kaynak deposunda bulunmadığından pakete eklenmemiştir. Bu paket ConnectTrail web projesinin tam kaynak kodudur.
