@@ -76,7 +76,7 @@ export async function GET(request: NextRequest) {
   if (token) url.searchParams.set("access_token", token);
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(12000), headers: {
-      "User-Agent": "ConnectTrail/4.0 (+https://connecttrail-kayhan.kayhan-kopar-9928.chatgpt.site)",
+      "User-Agent": "ConnectTrail/4.0",
       "Referer": request.headers.get("referer") || request.nextUrl.origin,
     } });
     if (!response.ok) return NextResponse.json({ error: "Harita servisine şu anda ulaşılamıyor" }, { status: 502 });

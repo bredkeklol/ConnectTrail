@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://connecttrail-kayhan.kayhan-kopar-9928.chatgpt.site"),
+  metadataBase: new URL(process.env.SITE_URL?.trim() || "https://connecttrail-prod.kayhankopar.workers.dev"),
   title: "ConnectTrail v636",
   description: "Katılımcı ve kulüp yönetimini tek uygulamada buluşturan doğa yürüyüşü platformu.",
   applicationName: "ConnectTrail",

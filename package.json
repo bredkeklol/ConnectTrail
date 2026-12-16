@@ -13,7 +13,8 @@
     "test": "npm run build && node scripts/test.mjs",
     "validate:artifact": "node scripts/validate-artifact.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern .sites-runtime --ignore-pattern .wrangler",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "deploy": "npm run build && wrangler deploy --keep-vars"
   },
   "dependencies": {
     "@capacitor-community/background-geolocation": "1.2.26",

@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     url.searchParams.set("geometries", "geojson");
     url.searchParams.set("overview", "full");
     url.searchParams.set("steps", "false");
-    const response = await fetch(url, { headers: { accept: "application/json", "User-Agent": "ConnectTrail/4.0 (+https://connecttrail-kayhan.kayhan-kopar-9928.chatgpt.site)" }, signal: AbortSignal.timeout(18000), cache: "no-store" });
+    const response = await fetch(url, { headers: { accept: "application/json", "User-Agent": "ConnectTrail/4.0" }, signal: AbortSignal.timeout(18000), cache: "no-store" });
     if (!response.ok) return NextResponse.json({ error: response.status === 429 ? "Rota servisi şu anda yoğun. Biraz sonra yeniden deneyin." : "Rota servisine şu anda ulaşılamıyor. Lütfen yeniden deneyin." }, { status: response.status === 429 ? 429 : 502 });
     const data = await response.json() as { code?: string; message?: string; routes?: Array<{ geometry?: { coordinates?: number[][] }; distance?: number; duration?: number }> };
     const selectedRoute = data.routes?.[0];
