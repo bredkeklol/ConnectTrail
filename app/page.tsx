@@ -2293,7 +2293,7 @@ function RoutePlannerMap({controlPoints,routePoints,onChange,language,notify,tra
   const [size,setSize]=useState({width:700,height:330});
   const [center,setCenter]=useState<RoutePoint>({lat:41.0082,lon:28.9784});
   const [zoom,setZoom]=useState(11);
-  const [layer,setLayer]=useState<"map"|"satellite"|"terrain">("satellite");
+  const [layer,setLayer]=useState<"map"|"satellite"|"terrain">(()=>{try{const saved=appStorage.getItem("connecttrail-route-planner-layer");return saved==="map"||saved==="satellite"||saved==="terrain"?saved:"satellite"}catch{return "satellite"}});
   const [layerMenuOpen,setLayerMenuOpen]=useState(false);
   const [viewMode,setViewMode]=useState<MapViewMode>("2d");
   const [userLocation,setUserLocation]=useState<RoutePoint|null>(null);
@@ -2330,7 +2330,7 @@ function RoutePlannerMap({controlPoints,routePoints,onChange,language,notify,tra
   const onPlannerPointerMove=(event:React.PointerEvent<HTMLDivElement>)=>{if(!pointersRef.current.has(event.pointerId))return;pointersRef.current.set(event.pointerId,{x:event.clientX,y:event.clientY});if(pointersRef.current.size>=2){const pinch=pinchRef.current;if(pinch){const next=pinch.zoom+Math.log2(Math.max(1,pointerDistance())/pinch.distance);setZoom(Math.max(3,Math.min(layer==="terrain"?17:18,next)))}return}const drag=dragRef.current;if(!drag)return;const screenDx=event.clientX-drag.x,screenDy=event.clientY-drag.y;if(!drag.moved){if(Math.hypot(screenDx,screenDy)<=(event.pointerType==="mouse"?6:12))return;drag.moved=true}const dx=screenDx/planeScale,dy=screenDy/planeScale;const angle=-navigationRotation*Math.PI/180,worldX=dx*Math.cos(angle)-dy*Math.sin(angle),worldY=dx*Math.sin(angle)+dy*Math.cos(angle);setCenter(osmRoutePointFromWorld(drag.world.x-worldX,drag.world.y-worldY,tileZoom))};
   const onPlannerPointerEnd=(event:React.PointerEvent<HTMLDivElement>,cancelled=false)=>{const wasPinching=Boolean(pinchRef.current)||pointersRef.current.size>1;pointersRef.current.delete(event.pointerId);if(wasPinching){dragRef.current=null;if(pointersRef.current.size<2){pinchRef.current=null;setPinching(false)}return}const drag=dragRef.current;dragRef.current=null;if(!cancelled&&drag&&!drag.moved)addAt(event.clientX,event.clientY)};
   const attribution="© Esri · © OpenStreetMap · Mapbox";
-  const changeLayer=(next:"map"|"satellite"|"terrain")=>{setLayer(next);setLayerMenuOpen(false);if(next==="terrain"&&zoom>17)setZoom(17)};
+  const changeLayer=(next:"map"|"satellite"|"terrain")=>{setLayer(next);setLayerMenuOpen(false);try{appStorage.setItem("connecttrail-route-planner-layer",next)}catch{}if(next==="terrain"&&zoom>17)setZoom(17)};
   const changeViewMode=(next:MapViewMode)=>{setViewMode(next);appStorage.setItem("connecttrail-route-map-view",next)};
   return <div className={`route-planner-map layer-${layer} view-${viewMode} ${readOnly?"read-only":""} ${mapFollowingDirection?"navigation-active":""} ${pinching?"pinching":""}`} ref={mapRef} onPointerDown={onPlannerPointerDown} onPointerMove={onPlannerPointerMove} onPointerUp={event=>onPlannerPointerEnd(event)} onPointerCancel={event=>onPlannerPointerEnd(event,true)}>
     <div className="route-map-plane" aria-hidden="true" style={{transform:navigationPlaneTransform}}>
@@ -2921,14 +2921,79 @@ function eventsOverlap(first:ManagedEvent,second:ManagedEvent){
   if(!a||!b)return Boolean(first.rawDate&&first.rawDate===second.rawDate);
   return a.start<b.end&&b.start<a.end;
 }
-function SavedRouteDetails({route,onClose,onUse,onSave,onStart,participantReport=false}:{route:SavedRoute;onClose:()=>void;onUse?:()=>void;onSave?:()=>void;onStart?:()=>void;participantReport?:boolean}){
+function savedRouteMapLayer(route:SavedRoute):MapLayer{
+  const metadata=route.metadata&&typeof route.metadata==="object"?route.metadata as Record<string,unknown>:{};
+  const candidates:unknown[]=[metadata.mapLayer,(route as SavedRoute&{mapLayer?:unknown}).mapLayer];
+  try{const layers=JSON.parse(appStorage.getItem("connecttrail-route-map-layers")||"{}") as Record<string,unknown>;if(route.routeKey&&layers[route.routeKey])candidates.push(layers[route.routeKey]);if(layers[String(route.id)])candidates.push(layers[String(route.id)])}catch{}
+  const value=candidates.find(item=>item==="map"||item==="standard"||item==="satellite"||item==="terrain");
+  if(value==="terrain")return "terrain";
+  if(value==="satellite")return "satellite";
+  if(value==="map"||value==="standard")return "standard";
+  return "satellite";
+}
+function savedRouteReportForDetails(route:SavedRoute):WalkReportData{
   const mapPoints=savedRouteMapPoints(route);
-  return <div className={`saved-route-detail ${participantReport?"participant-route-report":""}`}>
+  const elevation=personalRouteElevation(mapPoints);
+  let participantPhoto=route.participantPhoto||"";
+  let participantGender:ProfileGender=normalizeProfileGender(route.participantGender)||"male";
+  let participantName=route.participantName||"";
+  try{
+    const stored=JSON.parse(appStorage.getItem("patikayolcusu-participant-profile")||"{}") as {name?:unknown;photo?:unknown;gender?:unknown};
+    const currentName=String(stored.name||"").trim()||currentProfileName();
+    if(!participantName&&currentName)participantName=currentName;
+    if((!route.participantName||route.participantName===currentName)&&currentName)participantName=participantName||currentName;
+    if((!route.participantPhoto||route.participantName===currentName)&&typeof stored.photo==="string"&&stored.photo)participantPhoto=stored.photo;
+    const storedGender=normalizeProfileGender(stored.gender);
+    if(storedGender&&(!route.participantName||route.participantName===currentName))participantGender=storedGender;
+  }catch{}
+  if(!participantName)participantName=currentProfileName()||"Katılımcı";
+  const distanceKm=route.distanceKm||personalRouteDistance(mapPoints);
+  const durationSeconds=Math.max(1,route.durationSeconds||route.movingDurationSeconds||60);
+  const averageSpeedKmh=route.averageSpeedKmh||Number((distanceKm/Math.max(durationSeconds/3600,1/60)).toFixed(1));
+  const elevationProfile=route.elevationProfile?.length?route.elevationProfile:mapPoints.map(point=>point.ele).filter((value):value is number=>typeof value==="number");
+  return {...route,clubName:route.clubName||"",sweepName:route.sweepName||"",participantName,participantPhoto,participantGender,guideName:route.guideName||participantName,points:mapPoints.map(point=>[point.lon,point.lat,...(typeof point.ele==="number"?[point.ele]:[])]),elevationProfile,distanceKm,durationSeconds,movingDurationSeconds:route.movingDurationSeconds||durationSeconds,elevationGainM:route.elevationGainM||elevation?.gain||0,minElevationM:route.minElevationM||elevation?.min||0,maxElevationM:route.maxElevationM||elevation?.max||0,averageSpeedKmh,maxSpeedKmh:route.maxSpeedKmh||averageSpeedKmh,stepCount:route.activity==="bike"?0:(route.stepCount??estimateSteps(distanceKm)),stepSource:route.stepSource||"estimated"};
+}
+async function saveSavedRouteReportImage(route:SavedRoute,language:Language,notify:(message:string)=>void){
+  const tr=language!=="en";
+  const report=savedRouteReportForDetails(route);
+  const mapPoints=savedRouteMapPoints(report);
+  if(mapPoints.length<2){notify(tr?"Rapor görseli için rota koordinatı bulunamadı":"No route coordinates for the report image");return}
+  notify(tr?"Rapor görseli hazırlanıyor…":"Preparing report image…");
+  try{
+    const canvas=document.createElement("canvas");canvas.width=1080;canvas.height=1920;const ctx=canvas.getContext("2d");if(!ctx)return;
+    const map=await createReportMap(mapPoints);ctx.drawImage(map.canvas,0,0);
+    const gender=reportGenderFor(report);
+    let avatar:HTMLImageElement|null=null;if(report.participantPhoto){try{avatar=new Image();avatar.crossOrigin="anonymous";avatar.src=report.participantPhoto;await avatar.decode()}catch{avatar=null}}
+    const figure=await loadActivityFigure(report.activity||"walk",gender);
+    const locale=tr?"tr-TR":"en-US";
+    const stats=[`${report.distanceKm.toLocaleString(locale,{maximumFractionDigits:2})} km`,`${routeSteps(report).toLocaleString(locale)} ${tr?"adım":"steps"}`,formatDuration(report.durationSeconds),`↑ ${report.elevationGainM} m`,`${report.averageSpeedKmh.toLocaleString(locale,{maximumFractionDigits:1})} km/${tr?"sa":"h"}`];
+    drawReportOverlay(ctx,report.name,stats,report.activity||"walk",gender,figure,avatar,report.participantName);
+    const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,"image/png",.95));
+    if(!blob){notify(tr?"Rapor görseli oluşturulamadı":"Report image could not be created");return}
+    const file=new File([blob],`${report.name.replace(/\s+/g,"-").toLocaleLowerCase("tr")}-rapor.png`,{type:"image/png"});
+    if(navigator.share&&navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file],title:report.name,text:`ConnectTrail · ${report.name}`});return}catch(error){if((error as Error).name==="AbortError")return}}
+    downloadConnectTrailFile(file);notify(tr?"Rapor görseli indirildi":"Report image downloaded");
+  }catch{notify(tr?"Rapor görseli oluşturulamadı":"Report image could not be created")}
+}
+function SavedRouteDetails({route,onClose,onUse,onSave,onStart,participantReport=false}:{route:SavedRoute;onClose:()=>void;onUse?:()=>void;onSave?:()=>void;onStart?:()=>void;participantReport?:boolean}){
+  const [aerialOpen,setAerialOpen]=useState(false);
+  const [reportNotice,setReportNotice]=useState("");
+  const [reportSaving,setReportSaving]=useState(false);
+  const noticeTimerRef=useRef<number|undefined>(undefined);
+  useEffect(()=>()=>window.clearTimeout(noticeTimerRef.current),[]);
+  const detailLanguage:Language=appStorage.getItem("patikayolcusu-language")==="en"?"en":"tr";
+  const tr=detailLanguage!=="en";
+  const notifyLocal=(message:string)=>{setReportNotice(message);window.clearTimeout(noticeTimerRef.current);noticeTimerRef.current=window.setTimeout(()=>setReportNotice(""),3200)};
+  const mapPoints=savedRouteMapPoints(route);
+  const detailReport=participantReport?savedRouteReportForDetails(route):null;
+  return <div className={`saved-route-detail ${participantReport?"participant-route-report":""} ${participantReport&&(onStart||onUse)?"participant-route-report-extra":""}`}>
     <div className="saved-detail-head route-name-only"><h3>{route.name}</h3>{!participantReport&&<button onClick={onClose}>×</button>}</div>
-    {mapPoints.length>1?<div className="saved-route-real-map"><RealRouteMap points={mapPoints} reportFit={participantReport}/></div>:<div className="saved-map"><div className="event-contours"/><svg viewBox="0 0 100 70" preserveAspectRatio="none"><path d="M8 59 C17 52,19 39,31 42 S42 28,52 32 S67 25,72 15 S84 13,92 7"/></svg><span className="route-pin start">Başlangıç</span><span className="route-pin finish">{route.routeType==="Gidiş-dönüş"?"Başlangıca dönüş":"Bitiş"}</span></div>}
+    {mapPoints.length>1?<div className="saved-route-real-map"><RealRouteMap points={mapPoints} reportFit={participantReport} layer={savedRouteMapLayer(route)}/></div>:<div className="saved-map"><div className="event-contours"/><svg viewBox="0 0 100 70" preserveAspectRatio="none"><path d="M8 59 C17 52,19 39,31 42 S42 28,52 32 S67 25,72 15 S84 13,92 7"/></svg><span className="route-pin start">Başlangıç</span><span className="route-pin finish">{route.routeType==="Gidiş-dönüş"?"Başlangıca dönüş":"Bitiş"}</span></div>}
     <table className="saved-route-stats-table"><tbody><tr><th>Aktivite</th><td>{routeActivityIcon[route.activity||"walk"]} {route.activity==="bike"?"Bisiklet":route.activity==="run"?"Koşu":"Yürüyüş"}</td></tr><tr><th>Mesafe</th><td>{route.distanceKm.toLocaleString("tr-TR")} km</td></tr><tr><th>Adım</th><td>{route.activity==="bike"?"—":routeSteps(route).toLocaleString("tr-TR")}</td></tr><tr><th>Hareket süresi</th><td>{formatDuration(route.movingDurationSeconds||route.durationSeconds)}</td></tr><tr><th>Ortalama hız</th><td>{(route.averageSpeedKmh||0).toLocaleString("tr-TR")} km/sa</td></tr><tr><th>İrtifa kazanımı</th><td>{route.elevationProfile?.length?`↑ ${Math.round(route.elevationGainM||0)} m`:"Yükseklik verisi yok"}</td></tr><tr><th>Zorluk</th><td>{savedRouteDifficulty(route)}</td></tr><tr><th>Yön</th><td>{route.routeType||"Tek yön"}</td></tr></tbody></table>
-    {(onSave||onUse||onStart)&&<div className="saved-route-detail-actions">{mapPoints.length>1&&<a href={routeStartDirectionsUrl(mapPoints[0])} target="_blank" rel="noopener noreferrer">⌖ Başlangıç noktasına git</a>}{onSave&&<button onClick={onSave}>⇧ GPX kaydet / gönder</button>}{onUse&&<button className="primary" onClick={onUse}>Bu parkuru etkinliğe yükle</button>}{onStart&&<button className="primary" onClick={onStart}>▶ Canlı haritayı aç</button>}</div>}
+    {(onSave||onUse||onStart||participantReport)&&<div className="saved-route-detail-actions">{mapPoints.length>1&&<a href={routeStartDirectionsUrl(mapPoints[0])} target="_blank" rel="noopener noreferrer">⌖ Başlangıç noktasına git</a>}{onSave&&<button onClick={onSave}>⇧ GPX kaydet / gönder</button>}{participantReport&&<button type="button" onClick={()=>setAerialOpen(true)}>▣ {tr?"Kuşbakışı video":"Aerial video"}</button>}{participantReport&&<button type="button" disabled={reportSaving} onClick={()=>{if(reportSaving)return;setReportSaving(true);void saveSavedRouteReportImage(route,detailLanguage,notifyLocal).finally(()=>setReportSaving(false))}}>⇩ {reportSaving?(tr?"Hazırlanıyor…":"Preparing…"):(tr?"Resim raporu":"Image report")}</button>}{onUse&&<button className="primary" onClick={onUse}>Bu parkuru etkinliğe yükle</button>}{onStart&&<button className="primary" onClick={onStart}>▶ Canlı haritayı aç</button>}</div>}
     {participantReport&&<button type="button" className="participant-route-report-close" onClick={onClose}>Kapat</button>}
+    {reportNotice&&<small className="participant-route-report-notice" role="status">{reportNotice}</small>}
+    {aerialOpen&&detailReport&&createPortal(<AerialRouteReplay report={detailReport} language={detailLanguage} notify={notifyLocal} onClose={()=>setAerialOpen(false)}/>,document.body)}
   </div>
 }
 
@@ -3290,7 +3355,7 @@ async function createReportMap(points:RoutePoint[],width=1080,height=1920,horizo
   const world=points.map(p=>osmWorldPoint(p,zoom));const xs=world.map(p=>p.x),ys=world.map(p=>p.y),cx=(Math.min(...xs)+Math.max(...xs))/2,cy=(Math.min(...ys)+Math.max(...ys))/2;
   const scale=Math.max(1,Math.min(2,(width-horizontalPadding)/Math.max(1,Math.max(...xs)-Math.min(...xs)),(height-verticalPadding)/Math.max(1,Math.max(...ys)-Math.min(...ys))));
   const viewWidth=width/scale,viewHeight=height/scale,origin={x:cx-viewWidth/2,y:cy-viewHeight/2};const tiles:Promise<void>[]=[];
-  for(let y=Math.floor(origin.y/256);y<=Math.floor((origin.y+viewHeight)/256);y++)for(let x=Math.floor(origin.x/256);x<=Math.floor((origin.x+viewWidth)/256);x++){if(y<0||y>=2**zoom)continue;tiles.push(new Promise(resolve=>{const img=new Image();img.crossOrigin="anonymous";const timer=setTimeout(()=>resolve(),10000);img.onload=()=>{clearTimeout(timer);ctx.drawImage(img,(x*256-origin.x)*scale,(y*256-origin.y)*scale,256*scale,256*scale);resolve()};img.onerror=()=>{clearTimeout(timer);resolve()};img.src=connectTrailTileUrl(zoom,((x%2**zoom)+2**zoom)%2**zoom,y,"satellite")}))}
+  for(let y=Math.floor(origin.y/256);y<=Math.floor((origin.y+viewHeight)/256);y++)for(let x=Math.floor(origin.x/256);x<=Math.floor((origin.x+viewWidth)/256);x++){if(y<0||y>=2**zoom)continue;tiles.push(new Promise(resolve=>{const img=new Image();img.crossOrigin="anonymous";const wrappedX=((x%2**zoom)+2**zoom)%2**zoom;let retried=false;const finish=()=>{clearTimeout(timer);resolve()};const timer=setTimeout(finish,12000);img.onload=()=>{clearTimeout(timer);ctx.drawImage(img,(x*256-origin.x)*scale,(y*256-origin.y)*scale,256*scale,256*scale);resolve()};img.onerror=()=>{if(!retried){retried=true;img.src=connectTrailTileFallback(zoom,wrappedX,y,"satellite");return}finish()};img.src=connectTrailTileUrl(zoom,wrappedX,y,"satellite")}))}
   await Promise.all(tiles);const projected=world.map(p=>({x:(p.x-origin.x)*scale,y:(p.y-origin.y)*scale}));ctx.beginPath();projected.forEach((p,i)=>i&&!points[i].breakBefore?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.lineCap="round";ctx.lineJoin="round";ctx.strokeStyle="#fff";ctx.lineWidth=12;ctx.stroke();ctx.strokeStyle="#ee742d";ctx.lineWidth=8;ctx.stroke();
   ctx.save();ctx.fillStyle="#fff";ctx.strokeStyle="#ad4316";ctx.lineWidth=.6;for(const arrow of routeReportArrows(projected,points.map(point=>Boolean(point.breakBefore)),105)){const{x,y,ux,uy}=arrow;ctx.beginPath();ctx.moveTo(x+ux*4,y+uy*4);ctx.lineTo(x-ux*3-uy*2.5,y-uy*3+ux*2.5);ctx.lineTo(x-ux*3+uy*2.5,y-uy*3-ux*2.5);ctx.closePath();ctx.fill();ctx.stroke()}ctx.restore();
   [projected[0],projected.at(-1)!].forEach((p,i)=>{ctx.fillStyle=i?"#e87532":"#087b53";ctx.beginPath();ctx.arc(p.x,p.y,13,0,Math.PI*2);ctx.fill();ctx.strokeStyle="#fff";ctx.lineWidth=3;ctx.stroke();ctx.fillStyle="#fff";ctx.font="bold 22px Arial";ctx.textAlign="center";ctx.shadowColor="#000";ctx.shadowBlur=7;ctx.fillText(i?"Bitiş":"Başlangıç",Math.min(width-62,Math.max(62,p.x)),p.y+39);ctx.shadowBlur=0});
