@@ -70,7 +70,7 @@ const syncStoredBackgroundTracking=()=>{
   }catch{}
   const active=appStorage.getItem("patikayolcusu-walk-active")==="true";
   const eventId=Number(appStorage.getItem("patikayolcusu-active-event-id"));
-  if(active&&Number.isSafeInteger(eventId)&&eventId>0){void startConnectTrailBackgroundTracking(eventId,"live");return}
+  if(active&&Number.isSafeInteger(eventId)&&eventId!==0){void startConnectTrailBackgroundTracking(eventId,"live");return}
   void stopConnectTrailBackgroundTracking();
 };
 export async function requestConnectTrailMobilePermissions(){

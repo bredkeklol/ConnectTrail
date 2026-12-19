@@ -2060,7 +2060,7 @@ body:has(.route-plan-fullscreen) .language-control{right:10px!important;left:aut
 .visual-history-list .history-stats-table{width:100%;border-collapse:separate;border-spacing:0;overflow:hidden;border:1px solid rgba(255,255,255,.65);border-radius:11px;background:#e9f3e9;color:#17462f}
 .visual-history-list .history-stats-table td{width:50%;padding:7px 9px;border-right:1px solid #ccddcf;border-bottom:1px solid #ccddcf;color:#17462f!important;font-size:9px;font-weight:750;line-height:1.35}
 .visual-history-list .history-stats-table tr:last-child td{border-bottom:0}.visual-history-list .history-stats-table td:last-child{border-right:0}
-.visual-history-list .history-actions{grid-area:actions;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;justify-content:stretch}
+.visual-history-list .history-actions{grid-area:actions;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;justify-content:stretch}
 .visual-history-list .history-actions button{min-width:0;min-height:43px;padding:8px 6px;border:1px solid rgba(255,255,255,.74);border-radius:12px;font-size:10px;font-weight:850;line-height:1.2;white-space:normal;box-shadow:0 4px 10px rgba(4,36,22,.09);transition:transform .16s,filter .16s}
 .visual-history-list .history-actions button:hover{transform:translateY(-1px);filter:brightness(1.04)}
 .visual-history-list .history-actions .walk-report-button{background:#f1f5e9;color:#16482f}
