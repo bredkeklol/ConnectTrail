@@ -1,9 +1,10 @@
 import {getIdentity} from '../../server-identity';
 import {ClubAccessError,clubAccessFailure} from '../../club-access-server';
 import {decryptClubIdentity,encryptClubIdentity,parseProfilePhoto} from '../../club-data-security';
-import {supabaseLoadAccountProfile,supabaseSaveAccountProfile} from '../../supabase-auth';
+import {supabaseLoadAccountProfile,supabaseSaveAccountProfile,supabaseUpdateUserMetadata} from '../../supabase-auth';
 
-type MemberProfile={name:string;phone:string;countryCode:string;email:string;identityCiphertext:string;photoKey:string;updatedAt:string};
+type MemberProfile={name:string;phone:string;countryCode:string;email:string;identityCiphertext:string;photoKey:string;gender?:string;updatedAt:string};
+const normalizeGender=(value:unknown)=>(value==='female'||value==='male'?value:'') as ''|'female'|'male';
 const noStore={"cache-control":"no-store"};
 const normalizePhone=(value:string)=>value.replace(/\D/g,"");
 const profileId=(clubId:string,userId:string)=>`member_profile:${clubId}:${userId}`;
@@ -28,10 +29,11 @@ export async function GET(request:Request){
       if(accountProfile.full_name)memberProfile.name=accountProfile.full_name;
       if(accountProfile.phone)memberProfile.phone=accountProfile.phone;
       if(accountProfile.avatar_url)memberProfile.photo=accountProfile.avatar_url;
+      if(identity.gender)memberProfile.gender=identity.gender;
       return Response.json({memberProfile},{headers:noStore});
     }
     const profile=JSON.parse(row.payload_json) as MemberProfile;const identityValue=profile.identityCiphertext?await decryptClubIdentity(profile.identityCiphertext,await secret()):'';
-    const memberProfile={name:profile.name,phone:profile.phone,countryCode:profile.countryCode,email:profile.email,identity:identityValue,photo:accountProfile?.avatar_url||profile.photoKey&&photoUrl(row.id,row.club_id)||'',updatedAt:profile.updatedAt||row.updated_at};
+    const memberProfile={name:profile.name,phone:profile.phone,countryCode:profile.countryCode,email:profile.email,identity:identityValue,gender:normalizeGender(profile.gender)||normalizeGender(identity.gender),photo:accountProfile?.avatar_url||profile.photoKey&&photoUrl(row.id,row.club_id)||'',updatedAt:profile.updatedAt||row.updated_at};
     return Response.json({memberProfile},{headers:noStore});
   }catch(error){return clubAccessFailure(error)}
 }
@@ -39,7 +41,7 @@ export async function GET(request:Request){
 export async function POST(request:Request){
   try{
     const length=Number(request.headers.get('content-length')||0);if(length>8*1024*1024)throw new ClubAccessError('İstek 8 MB boyut sınırını aşıyor.',413);
-    const body=await request.json() as {name?:unknown;phone?:unknown;countryCode?:unknown;email?:unknown;identity?:unknown;photo?:unknown};
+    const body=await request.json() as {name?:unknown;phone?:unknown;countryCode?:unknown;email?:unknown;identity?:unknown;photo?:unknown;gender?:unknown};
     const identity=await getIdentity(request);const env=await runtime();const db=env.DB;if(!db)throw new ClubAccessError('Profil bilgilerine şu anda ulaşılamıyor.',503);
     const name=String(body.name||'').trim().slice(0,120);const phone=String(body.phone||'').trim().slice(0,40);const countryCode=String(body.countryCode||'TR').trim().slice(0,2).toUpperCase();const email=identity.email.trim().slice(0,254).toLowerCase();const nationalId=String(body.identity||'').trim().slice(0,24);
     if(!name||normalizePhone(phone).length<4||normalizePhone(phone).length>15)throw new ClubAccessError('Ad soyad ve geçerli telefon numarası gerekli.',400);
@@ -54,6 +56,9 @@ export async function POST(request:Request){
       return {clubId,row};
     }));
     const previousKeys=current.map(item=>{try{return String((JSON.parse(item.row?.payload_json||'{}') as MemberProfile).photoKey||'')}catch{return ''}}).filter(Boolean);
+    let previousGender=normalizeGender(identity.gender);
+    for(const item of current){if(previousGender)break;try{previousGender=normalizeGender((JSON.parse(item.row?.payload_json||'{}') as MemberProfile).gender)}catch{}}
+    const gender=body.gender===undefined?previousGender:normalizeGender(body.gender);
     const globalKey=accountPhotoKey(identity.id);let photoKey=previousKeys[0]||'';let avatarUrl='';
     if(typeof body.photo==='string'&&body.photo.startsWith('data:')){
       if(!env.BUCKET)throw new ClubAccessError('Profil fotoğrafı alanına şu anda ulaşılamıyor.',503);
@@ -64,8 +69,9 @@ export async function POST(request:Request){
     else if(typeof body.photo==='string'&&body.photo.startsWith('/api/club-data?photoFor='))avatarUrl=body.photo;
     else if(typeof body.photo==='string'&&body.photo.startsWith('/api/member-profile/photo?photoFor='))avatarUrl=body.photo;
     else if(typeof body.photo==='string')throw new ClubAccessError('Profil fotoğrafı biçimi geçersiz.',400);
-    const memberProfile:MemberProfile={name,phone,countryCode,email,identityCiphertext:await encryptClubIdentity(nationalId,await secret()),photoKey,updatedAt:now};
+    const memberProfile:MemberProfile={name,phone,countryCode,email,identityCiphertext:await encryptClubIdentity(nationalId,await secret()),photoKey,gender,updatedAt:now};
     await supabaseSaveAccountProfile(identity.authorization.slice(7),{id:identity.id,full_name:name,phone,avatar_url:avatarUrl});
+    await supabaseUpdateUserMetadata(identity.authorization.slice(7),{gender}).catch(()=>{});
     if(clubIds.length){
       const statements=[] as ReturnType<typeof db.prepare>[];
       for(const item of current){
@@ -79,7 +85,7 @@ export async function POST(request:Request){
       await db.batch(statements);
     }
     if(env.BUCKET){for(const oldKey of new Set(previousKeys)){if(oldKey&&oldKey!==photoKey)await env.BUCKET.delete(oldKey).catch(()=>{})}if(!photoKey&&body.photo==='')await env.BUCKET.delete(globalKey).catch(()=>{})}
-    const result={name,phone,countryCode,email,identity:nationalId,photo:avatarUrl||'',updatedAt:now};
+    const result={name,phone,countryCode,email,identity:nationalId,gender,photo:avatarUrl||'',updatedAt:now};
     return Response.json({ok:true,linkedToClub:clubIds.length>0,memberProfile:result},{headers:noStore});
   }catch(error){return clubAccessFailure(error)}
 }

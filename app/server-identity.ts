@@ -1,7 +1,7 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './supabase-auth';
 export class IdentityError extends Error {constructor(message:string,public status=401){super(message)}}
 
-export type AuthenticatedIdentity = { id: string; email: string; phone: string; authorization: string };
+export type AuthenticatedIdentity = { id: string; email: string; phone: string; authorization: string; gender: "female"|"male"|"" };
 
 export async function getAuthenticatedIdentity(request: Request): Promise<AuthenticatedIdentity> {
   let authorization=request.headers.get('authorization')||'';
@@ -14,9 +14,10 @@ export async function getAuthenticatedIdentity(request: Request): Promise<Authen
   if(!authorization.startsWith('Bearer '))throw new IdentityError('Lütfen ConnectTrail hesabınıza giriş yapın.');
   const response=await fetch(`${SUPABASE_URL}/auth/v1/user`,{headers:{authorization,apikey:SUPABASE_PUBLISHABLE_KEY},signal:AbortSignal.timeout(12000)});
   if(!response.ok)throw new IdentityError('Oturum doğrulanamadı. Yeniden giriş yapın.');
-  const user=await response.json() as {id?:string;email?:string;phone?:string;phone_confirmed_at?:string};
+  const user=await response.json() as {id?:string;email?:string;phone?:string;phone_confirmed_at?:string;user_metadata?:{gender?:unknown}};
   if(!user.id||!user.email)throw new IdentityError('Doğrulanmış hesap gerekli.',403);
-  return {id:user.id,email:user.email.trim().toLowerCase(),phone:user.phone_confirmed_at?user.phone||'': '',authorization};
+  const gender=user.user_metadata?.gender==="female"||user.user_metadata?.gender==="male"?user.user_metadata.gender:"";
+  return {id:user.id,email:user.email.trim().toLowerCase(),phone:user.phone_confirmed_at?user.phone||'': '',authorization,gender};
 }
 
 async function verifiedPhoneFor(userId: string) {

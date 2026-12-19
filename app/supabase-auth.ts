@@ -4,7 +4,7 @@ export type SupabaseSession = {
   expires_in?: number;
   expires_at?: number;
   token_type?: string;
-  user?: { id?: string; email?: string; user_metadata?: { full_name?: string; account_type?: "participant"|"club"; club_name?: string } };
+  user?: { id?: string; email?: string; user_metadata?: { full_name?: string; account_type?: "participant"|"club"; club_name?: string; gender?: "female"|"male"|string } };
 };
 export type ConnectTrailAccountType = "participant" | "club";
 export type ConnectTrailSignup = {fullName:string;email:string;password:string;phone?:string;accountType:ConnectTrailAccountType;clubName?:string};
@@ -150,6 +150,12 @@ export async function supabaseSaveAccountProfile(accessToken:string,profile:Supa
   const rows=await supabaseData({access_token:accessToken},"profiles?on_conflict=id",{method:"POST",headers:{prefer:"resolution=merge-duplicates,return=representation"},body:JSON.stringify(profile)},request) as SupabaseAccountProfile[];
   if(!Array.isArray(rows)||!rows[0])throw new Error("Profil sunucuya kaydedilemedi.");
   return rows[0];
+}
+
+export async function supabaseUpdateUserMetadata(accessToken:string,data:Record<string,unknown>,request:typeof fetch=fetch):Promise<void>{
+  const response=await requestWithTimeout(request,`${SUPABASE_URL}/auth/v1/user`,{method:"PUT",headers:{"content-type":"application/json",apikey:SUPABASE_PUBLISHABLE_KEY,authorization:`Bearer ${accessToken}`},body:JSON.stringify({data})});
+  const payload=await response.json().catch(()=>({})) as Record<string,unknown>;
+  if(!response.ok)throw supabaseAuthError(payload,response.status,"session");
 }
 
 export async function supabaseCompleteOnboarding(session:SupabaseSession,request:typeof fetch=fetch):Promise<ConnectTrailAccountType>{
