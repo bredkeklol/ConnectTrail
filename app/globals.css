@@ -2049,19 +2049,19 @@ body:has(.route-plan-fullscreen) .language-control{right:10px!important;left:aut
 .history-nature-banner h1{margin:0!important;color:#fff!important;font-size:36px!important;line-height:1.08}
 .history-nature-banner .panel-desc{max-width:530px;margin:0;color:rgba(255,255,255,.88)!important;font-size:13px;line-height:1.55}
 .visual-history-list{gap:15px;margin-top:0}
-.visual-history-list .history-route-card{position:relative;overflow:hidden;display:grid;grid-template-columns:150px minmax(0,1fr);grid-template-areas:"map copy" "actions actions";align-items:stretch;gap:14px;padding:14px;border:1px solid rgba(255,255,255,.25)!important;border-radius:21px!important;background:repeating-radial-gradient(ellipse at 97% -10%,transparent 0 16px,rgba(230,246,230,.055) 17px 18px,transparent 19px 30px),linear-gradient(135deg,#184b36,#215d42)!important;color:#f4fbf5!important;box-shadow:0 12px 27px rgba(20,65,45,.16)}
-.visual-history-list .history-route-map-preview{grid-area:map;position:relative;min-width:0;min-height:148px;overflow:hidden;border:1px solid rgba(255,255,255,.62);border-radius:17px;background:#eaf0e4;box-shadow:0 4px 13px rgba(2,35,22,.18)}
-.visual-history-list .history-route-map-preview>div,.visual-history-list .history-route-map-preview .map-container,.visual-history-list .history-route-map-preview .leaflet-container{width:100%;height:100%;min-height:148px}
-.visual-history-list .history-route-map-preview>span{display:grid;width:100%;height:100%;min-height:148px;place-items:center;color:#388663;font-size:42px;background:linear-gradient(145deg,#eff4e8,#cadfc9)}
+.visual-history-list .history-route-card{position:relative;overflow:hidden;display:grid;grid-template-columns:190px minmax(0,1fr);grid-template-areas:"map copy" "actions actions";align-items:stretch;gap:14px;padding:14px;border:1px solid rgba(255,255,255,.25)!important;border-radius:21px!important;background:repeating-radial-gradient(ellipse at 97% -10%,transparent 0 16px,rgba(230,246,230,.055) 17px 18px,transparent 19px 30px),linear-gradient(135deg,#184b36,#215d42)!important;color:#f4fbf5!important;box-shadow:0 12px 27px rgba(20,65,45,.16)}
+.visual-history-list .history-route-map-preview{grid-area:map;position:relative;width:100%;height:auto;min-width:0;min-height:170px;overflow:hidden;border:1px solid rgba(255,255,255,.62);border-radius:17px;background:#eaf0e4;box-shadow:0 4px 13px rgba(2,35,22,.18)}
+.visual-history-list .history-route-map-preview>div,.visual-history-list .history-route-map-preview .map-container,.visual-history-list .history-route-map-preview .leaflet-container{width:100%;height:100%;min-height:170px}
+.visual-history-list .history-route-map-preview>span{display:grid;width:100%;height:100%;min-height:170px;place-items:center;color:#388663;font-size:42px;background:linear-gradient(145deg,#eff4e8,#cadfc9)}
 .visual-history-list .history-route-map-preview>i{position:absolute;z-index:3;top:8px;left:8px;padding:5px 9px;border:1px solid rgba(255,255,255,.7);border-radius:99px;background:rgba(15,68,47,.92);color:white;font-size:8px;font-style:normal;font-weight:900;letter-spacing:.05em}
 .visual-history-list .history-route-copy{grid-area:copy;min-width:0;align-self:center}
 .visual-history-list .history-route-copy>strong{display:block;color:#f6fbf6!important;font-size:18px;line-height:1.25;overflow-wrap:anywhere}
 .visual-history-list .history-route-copy>small{display:block;margin:5px 0 10px;color:#d2e6d8!important;font-size:10px}
 .visual-history-list .history-stats-table{width:100%;border-collapse:separate;border-spacing:0;overflow:hidden;border:1px solid rgba(255,255,255,.65);border-radius:11px;background:#e9f3e9;color:#17462f}
-.visual-history-list .history-stats-table td{width:50%;padding:7px 9px;border-right:1px solid #ccddcf;border-bottom:1px solid #ccddcf;color:#17462f!important;font-size:9px;font-weight:750;line-height:1.35}
+.visual-history-list .history-stats-table td{width:50%;padding:5px 8px;border-right:1px solid #ccddcf;border-bottom:1px solid #ccddcf;color:#17462f!important;font-size:8.5px;font-weight:750;line-height:1.25}
 .visual-history-list .history-stats-table tr:last-child td{border-bottom:0}.visual-history-list .history-stats-table td:last-child{border-right:0}
 .visual-history-list .history-actions{grid-area:actions;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;justify-content:stretch}
-.visual-history-list .history-actions button{min-width:0;min-height:43px;padding:8px 6px;border:1px solid rgba(255,255,255,.74);border-radius:12px;font-size:10px;font-weight:850;line-height:1.2;white-space:normal;box-shadow:0 4px 10px rgba(4,36,22,.09);transition:transform .16s,filter .16s}
+.visual-history-list .history-actions button,.visual-history-list .history-actions .review-walk{display:flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;width:100%;min-width:0;height:38px;min-height:38px;padding:4px 6px;border:1px solid rgba(255,255,255,.74);border-radius:11px;font-size:9.5px;font-weight:850;line-height:1.1;text-align:center;white-space:normal;box-shadow:0 4px 10px rgba(4,36,22,.09);transition:transform .16s,filter .16s}
 .visual-history-list .history-actions button:hover{transform:translateY(-1px);filter:brightness(1.04)}
 .visual-history-list .history-actions .walk-report-button{background:#f1f5e9;color:#16482f}
 .visual-history-list .history-actions .save-personal-route{border-color:#d5e6d6;background:#e8f3e8;color:#197850}
@@ -2075,20 +2075,20 @@ body:has(.route-plan-fullscreen) .language-control{right:10px!important;left:aut
   .history-nature-banner h1{font-size:29px!important}
   .history-nature-banner .panel-desc{max-width:300px;font-size:11px}
   .visual-history-list{gap:12px}
-  .visual-history-list .history-route-card{grid-template-columns:92px minmax(0,1fr);gap:10px;padding:10px;border-radius:18px!important}
-  .visual-history-list .history-route-map-preview,.visual-history-list .history-route-map-preview>div,.visual-history-list .history-route-map-preview .map-container,.visual-history-list .history-route-map-preview .leaflet-container,.visual-history-list .history-route-map-preview>span{min-height:112px}
+  .visual-history-list .history-route-card{grid-template-columns:136px minmax(0,1fr);gap:10px;padding:10px;border-radius:18px!important}
+  .visual-history-list .history-route-map-preview,.visual-history-list .history-route-map-preview>div,.visual-history-list .history-route-map-preview .map-container,.visual-history-list .history-route-map-preview .leaflet-container,.visual-history-list .history-route-map-preview>span{min-height:132px}
   .visual-history-list .history-route-copy>strong{font-size:14px}
-  .visual-history-list .history-route-copy>small{margin:4px 0 7px;font-size:9px}
-  .visual-history-list .history-stats-table td{padding:6px 5px;font-size:8px}
+  .visual-history-list .history-route-copy>small{margin:3px 0 6px;font-size:9px}
+  .visual-history-list .history-stats-table td{padding:4px 5px;font-size:7.5px;line-height:1.25}
   .visual-history-list .history-actions{gap:6px}
-  .visual-history-list .history-actions button{min-height:42px;padding:7px 3px;border-radius:10px;font-size:8px}
+  .visual-history-list .history-actions button,.visual-history-list .history-actions .review-walk{height:34px;min-height:34px;padding:4px 3px;border-radius:9px;font-size:8px;line-height:1.1}
 }
 @media(max-width:390px){
-  .visual-history-list .history-route-card{grid-template-columns:76px minmax(0,1fr);gap:8px;padding:8px}
-  .visual-history-list .history-route-map-preview,.visual-history-list .history-route-map-preview>div,.visual-history-list .history-route-map-preview .map-container,.visual-history-list .history-route-map-preview .leaflet-container,.visual-history-list .history-route-map-preview>span{min-height:102px}
-  .visual-history-list .history-stats-table td{padding:5px 4px;font-size:7px}
+  .visual-history-list .history-route-card{grid-template-columns:108px minmax(0,1fr);gap:8px;padding:8px}
+  .visual-history-list .history-route-map-preview,.visual-history-list .history-route-map-preview>div,.visual-history-list .history-route-map-preview .map-container,.visual-history-list .history-route-map-preview .leaflet-container,.visual-history-list .history-route-map-preview>span{min-height:112px}
+  .visual-history-list .history-stats-table td{padding:3px 4px;font-size:7px;line-height:1.2}
   .visual-history-list .history-actions{gap:4px}
-  .visual-history-list .history-actions button{font-size:7px}
+  .visual-history-list .history-actions button,.visual-history-list .history-actions .review-walk{height:32px;min-height:32px;padding:3px 2px;font-size:7px}
 }
 
 /* Nature theme for the mobile club dashboard */
