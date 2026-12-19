@@ -1,4 +1,4 @@
-import {getIdentity,IdentityError} from '../../server-identity';
+import {getIdentity} from '../../server-identity';
 import {ClubAccessError,clubAccessFailure} from '../../club-access-server';
 import {decryptClubIdentity,encryptClubIdentity,parseProfilePhoto} from '../../club-data-security';
 import {supabaseLoadAccountProfile,supabaseSaveAccountProfile} from '../../supabase-auth';
@@ -73,6 +73,8 @@ export async function POST(request:Request){
         statements.push(db.prepare("INSERT INTO club_records_clean_v535 (id,club_id,kind,payload_json,target_user_id,target_phone,created_by,created_at,updated_at) VALUES (?,?, 'member_profile',?,?,NULL,?,?,?) ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json,target_user_id=excluded.target_user_id,updated_at=excluded.updated_at WHERE club_records_clean_v535.club_id=excluded.club_id").bind(id,item.clubId,JSON.stringify(memberProfile),identity.id,identity.id,now,now));
         const guide=await db.prepare("SELECT id,payload_json,target_phone FROM club_records_clean_v535 WHERE club_id=? AND kind='guide' AND (target_user_id=? OR lower(json_extract(payload_json,'$.email'))=?) LIMIT 1").bind(item.clubId,identity.id,identity.email).first<{id:string;payload_json:string;target_phone:string|null}>();
         if(guide){let prior:Record<string,unknown>={};try{prior=JSON.parse(guide.payload_json)}catch{};statements.push(db.prepare("UPDATE club_records_clean_v535 SET payload_json=?,target_user_id=?,updated_at=? WHERE club_id=? AND id=? AND kind='guide'").bind(JSON.stringify({...prior,name,identityCiphertext:memberProfile.identityCiphertext,photoKey,profileSynced:true,updatedAt:now}),identity.id,now,item.clubId,guide.id))}
+        const noticeId=`admin_notification:${item.clubId}:${identity.id}`;
+        statements.push(db.prepare("INSERT INTO club_records_clean_v535 (id,club_id,kind,payload_json,target_user_id,target_phone,created_by,created_at,updated_at) VALUES (?,?, 'admin_notification', ?, NULL, NULL, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json,updated_at=excluded.updated_at WHERE club_records_clean_v535.club_id=excluded.club_id").bind(noticeId,item.clubId,JSON.stringify({id:Date.now(),kind:"member-profile-update",name,message:`${name} profil bilgilerini güncelledi. Güncel bilgiler kulüp üye kaydına işlendi.`,clubs:clubIds,updatedAt:now}),identity.id,now,now));
       }
       await db.batch(statements);
     }

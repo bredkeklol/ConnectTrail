@@ -10,6 +10,12 @@ export async function ensurePhoneTables(db: D1Database) {
       await db.prepare(
         "CREATE TABLE IF NOT EXISTS netgsm_tokens (id TEXT PRIMARY KEY, access_token TEXT, refresh_token TEXT, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
       ).run();
+      await db.prepare(
+        "CREATE TABLE IF NOT EXISTS phone_login_codes (phone TEXT PRIMARY KEY, user_id TEXT NOT NULL, email TEXT NOT NULL, code_salt TEXT, code_hash TEXT, expires_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0, last_sent_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)",
+      ).run();
+      await db.prepare(
+        "CREATE TABLE IF NOT EXISTS phone_signup_codes (phone TEXT PRIMARY KEY, code_salt TEXT, code_hash TEXT, expires_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0, last_sent_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)",
+      ).run();
     })().catch(error => {
       schemaReady = null;
       throw error;

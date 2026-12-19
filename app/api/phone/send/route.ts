@@ -7,7 +7,7 @@ import {
   PHONE_RESEND_COOLDOWN_MS,
   generateOtpCode,
   hashOtpCode,
-  normalizeTurkishMobile,
+  normalizeInternationalMobile,
 } from "../../../phone-verification";
 
 const noStore = { "cache-control": "no-store" };
@@ -18,8 +18,8 @@ export async function POST(request: Request) {
   try {
     const identity = await getAuthenticatedIdentity(request);
     const body = await request.json().catch(() => ({})) as { phone?: unknown };
-    const phone = normalizeTurkishMobile(String(body.phone || ""));
-    if (!phone) return jsonError("Telefon numarası +90 5XX XXX XX XX biçiminde olmalı.", 400);
+    const phone = normalizeInternationalMobile(String(body.phone || ""));
+    if (!phone) return jsonError("Telefon numarası geçerli bir ülke kodu ve numara içermelidir.", 400);
     const { env } = await import("cloudflare:workers");
     if (!env.DB) return jsonError("Telefon doğrulama servisine şu anda ulaşılamıyor.", 503);
     const db = env.DB;

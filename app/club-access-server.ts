@@ -2,7 +2,6 @@ import {getIdentity,IdentityError} from './server-identity';
 export class ClubAccessError extends Error { constructor(message:string, public status:number){super(message)} }
 export const LEGACY_CLUB_ID='primary-club-clean-v433';
 type ClubRuntimeEnv={DB?:D1Database;CLUB_OWNER_EMAIL?:string};
-type ClubMembership={club_id:string;name:string;role:string;status:string};
 
 async function runtime(){const {env}=await import('cloudflare:workers');return env as unknown as ClubRuntimeEnv}
 
@@ -50,12 +49,48 @@ export async function getPublicClubDirectory(request:Request){
   if(!db)throw new ClubAccessError('Kulüp bilgilerine şu anda ulaşılamıyor.',503);
   const email=user.email.trim().toLowerCase();
   const rows=await db.prepare(`SELECT c.id,COALESCE(NULLIF(trim(p.name),''),c.name) AS name,COALESCE(p.country,'') AS country,COALESCE(p.province,'') AS province,COALESCE(p.district,'') AS district,
-    (SELECT COUNT(*) FROM club_memberships cm WHERE cm.club_id=c.id AND cm.status='active' AND cm.role='member') AS members,
+    (SELECT COUNT(*) FROM club_memberships cm WHERE cm.club_id=c.id AND cm.status='active') AS members,
     mine.status AS membershipStatus
     FROM clubs c LEFT JOIN club_profiles p ON p.id=c.id
     LEFT JOIN club_memberships mine ON mine.club_id=c.id AND lower(mine.email)=?
     ORDER BY name`).bind(email).all<{id:string;name:string;country:string;province:string;district:string;members:number;membershipStatus:string|null}>();
-  return (rows.results||[]).map(row=>({id:row.id,name:row.name,country:row.country,province:row.province,district:row.district,members:Number(row.members)||0,walks:0,kilometers:0,rating:0,reviews:0,membershipStatus:row.membershipStatus||null}));
+  const eventRows=await db.prepare("SELECT club_id,payload_json FROM shared_events").all<{club_id:string;payload_json:string}>();
+  const eventStats=new Map<string,{walks:number;kilometers:number}>();
+  for(const event of eventRows.results||[]){
+    try{
+      const payload=JSON.parse(event.payload_json) as Record<string,unknown>;
+      if(!payload.completedAt||payload.cancelledAt)continue;
+      let distance=Number(payload.routeDistanceKm);
+      if(!Number.isFinite(distance)||distance<=0){
+        distance=0;let previous:{lat:number;lon:number}|null=null;
+        const points=Array.isArray(payload.routePoints)?payload.routePoints:[];
+        for(const point of points){
+          if(!point||typeof point!=="object")continue;
+          const lat=Number((point as {lat?:unknown}).lat),lon=Number((point as {lon?:unknown}).lon);
+          if(!Number.isFinite(lat)||!Number.isFinite(lon))continue;
+          if(previous){const rad=Math.PI/180;const dLat=(lat-previous.lat)*rad,dLon=(lon-previous.lon)*rad;const h=Math.sin(dLat/2)**2+Math.cos(previous.lat*rad)*Math.cos(lat*rad)*Math.sin(dLon/2)**2;distance+=6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));}
+          previous={lat,lon};
+        }
+      }
+      const current=eventStats.get(event.club_id)||{walks:0,kilometers:0};
+      current.walks+=1;current.kilometers+=Number.isFinite(distance)?distance:0;eventStats.set(event.club_id,current);
+    }catch{/* Bozuk etkinlik kaydı istatistiğe katılmaz. */}
+  }
+  const reviewRows=await db.prepare("SELECT club_id,payload_json FROM club_records_clean_v535 WHERE kind='club_review'").all<{club_id:string;payload_json:string}>();
+  const reviewStats=new Map<string,{count:number;score:number}>();
+  for(const review of reviewRows.results||[]){
+    try{
+      const payload=JSON.parse(review.payload_json) as Record<string,unknown>;
+      const values=["organization","guidance","safety","routeMatch","satisfaction"].map(key=>Number(payload[key])).filter(Number.isFinite);
+      if(!values.length)continue;
+      const current=reviewStats.get(review.club_id)||{count:0,score:0};
+      current.count+=1;current.score+=values.reduce((sum,value)=>sum+value,0)/values.length;reviewStats.set(review.club_id,current);
+    }catch{/* Bozuk değerlendirme ortalamaya katılmaz. */}
+  }
+  return (rows.results||[]).map(row=>{
+    const stat=reviewStats.get(row.id);const events=eventStats.get(row.id);
+    return {id:row.id,name:row.name,country:row.country,province:row.province,district:row.district,members:Number(row.members)||0,walks:events?.walks||0,kilometers:events?Math.round(events.kilometers*10)/10:0,rating:stat&&stat.count?Math.round((stat.score/stat.count)*10)/10:0,reviews:stat?.count||0,membershipStatus:row.membershipStatus||null};
+  });
 }
 
 export async function createClub(db:D1Database,user:{id:string;email:string},name:string){

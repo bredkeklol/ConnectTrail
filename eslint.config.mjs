@@ -16,6 +16,14 @@ const eslintConfig = defineConfig([
     },
   },
   {
+    files: ["app/page.tsx"],
+    rules: {
+      // Media sources are runtime URLs (R2 photos, blob previews, map tiles, avatars);
+      // the next/image optimizer is not available on the Cloudflare Workers runtime.
+      "@next/next/no-img-element": "off",
+    },
+  },
+  {
     files: ["tests/**/*.cjs", "tests/**/*.mjs"],
     rules: {
       // Tests transpile TypeScript sources through a vm module and mock CommonJS imports.

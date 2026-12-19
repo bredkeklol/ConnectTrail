@@ -1,6 +1,6 @@
 # ConnectTrail Supabase kurulumu
 
-ConnectTrail e-posta/şifre hesabı ve ilk kulüp kaydı için Supabase Auth ve Supabase Postgres kullanır. Gerekli tablo tanımları, indeksler, yetkiler ve RLS politikaları kaynakta şu migration dosyasındadır:
+ConnectTrail telefon + şifre hesabı ve ilk kulüp kaydı için Supabase Auth ve Supabase Postgres kullanır. Hesaplar telefon numarasından türetilen dahili e-posta ile yalnızca sunucudaki Supabase Admin API (`SUPABASE_SERVICE_ROLE_KEY`) üzerinden oluşturulur; public signup kapalı tutulmalıdır. Gerekli tablo tanımları, indeksler, yetkiler ve RLS politikaları kaynakta şu migration dosyasındadır:
 
 `supabase/migrations/20261027115620_connecttrail_auth_club_schema.sql`
 
@@ -8,12 +8,12 @@ Bu migration `profiles`, `clubs` ve `club_members` tablolarını kurar. `supabas
 
 ## Yeni Supabase projesine kurulum
 
-1. Supabase'te bir proje oluşturun ve Authentication bölümünde Email sağlayıcısını açın.
+1. Supabase'te bir proje oluşturun ve Authentication bölümünde Email sağlayıcısını açın. **Authentication → Sign In / Providers → Email → Allow new users to sign up (public signup) seçeneğini KAPATIN.** Public signup açıkken herhangi bir kişi publishable key ile istediği e-postaya hesap açıp oturum alabilir; bu da e-posta adresli davet ve `CLUB_OWNER_EMAIL` eşleşmelerini doğrulanmamış e-postayla taklit etmeye yol açar.
 2. Supabase Dashboard'da **SQL Editor** açın, migration dosyasının tamamını çalıştırın. Alternatif olarak Supabase CLI ile projeyi bağlayıp migration'ı `supabase db push` üzerinden uygulayın.
 3. Supabase projesinde **Data API** etkin olmalı; uygulama `/rest/v1/` üzerinden `profiles`, `clubs` ve `club_members` tablolarına erişir.
-4. Yeni proje kullanılıyorsa `SUPABASE_URL` ve publishable key değerlerini `app/supabase-auth.ts` içindeki proje ayarlarıyla eşleştirin. Publishable key tarayıcıda kullanılabilir; `service_role` anahtarını uygulama kaynaklarına veya istemciye koymayın.
-5. Auth URL ayarlarında ConnectTrail giriş adresini **Site URL** ve e-posta doğrulama bağlantısı için **Redirect URLs** listesine ekleyin. Doğrulama e-postası için Supabase Auth SMTP yapılandırmasını tamamlayın.
-6. Uygulamada doğrulanmış bir hesapla kayıt olun. Kayıt sonrası kendi `profiles` satırı; kulüp yöneticisi seçildiyse kendi `clubs` satırı ve `admin/approved` üyelik satırı oluşmalıdır.
+4. Yeni proje kullanılıyorsa `SUPABASE_URL` ve publishable key değerlerini `app/supabase-auth.ts` içindeki proje ayarlarıyla eşleştirin. Publishable key tarayıcıda kullanılabilir; `service_role` anahtarını uygulama kaynaklarına veya istemciye koymayın. Sunucu ortamına (Cloudflare gizli değişkenleri / yerel `.env`) `SUPABASE_SERVICE_ROLE_KEY` veya `SUPABASE_SECRET_KEY` ekleyin; hesap oluşturma ve şifre sıfırlama oturumu bu anahtarla yapılır.
+5. Auth URL ayarlarında ConnectTrail giriş adresini **Site URL** ve **Redirect URLs** listesine ekleyin. Hesap oluşturma Admin API'de `email_confirm: true` ile yapıldığından SMTP veya doğrulama e-postası gerekmez.
+6. Uygulamada telefon numarası + Netgsm SMS koduyla kayıt olun. Kod doğrulandıktan sonra sunucu Supabase hesabını Admin API ile telefon numarasından türetilen dahili e-posta üzerinden oluşturur; kendi `profiles` satırı, kulüp yöneticisi seçildiyse kendi `clubs` satırı ve `admin/approved` üyelik satırı oluşmalıdır.
 
 ## RLS erişim kuralları
 

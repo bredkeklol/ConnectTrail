@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  isInvalidSessionError,
   mergeRefreshedSession,
   SUPABASE_PUBLISHABLE_KEY,
   SUPABASE_URL,
@@ -87,6 +88,25 @@ test("refresh and logout use the Supabase session endpoints",async()=>{
   assert.equal(calls[1].init.headers.authorization,"Bearer new-access");
 });
 
+test("expired refresh token is classified as an invalid session while transient outages are retryable",async()=>{
+  const expired=async()=>Response.json({error:"invalid_grant",error_description:"Invalid Refresh Token"},{status:400});
+  await assert.rejects(
+    ()=>supabaseRefreshSession("expired-refresh",expired),
+    error=>{
+      assert.equal(isInvalidSessionError(error),true);
+      return true;
+    }
+  );
+  const outage=async()=>new Response(null,{status:503});
+  await assert.rejects(
+    ()=>supabaseRefreshSession("refresh",outage),
+    error=>{
+      assert.equal(isInvalidSessionError(error),false);
+      return true;
+    }
+  );
+});
+
 test("token rotation keeps account identity and local walk storage namespace",async()=>{
   const previous={access_token:"old-access",refresh_token:"old-refresh",expires_at:100,user:{id:"walker-42",email:"walker@example.com"}};
   const refreshed=mergeRefreshedSession(previous,{access_token:"new-access",refresh_token:"new-refresh",expires_in:3600});
@@ -145,6 +165,13 @@ test("signup returns null when Supabase requires email confirmation",async()=>{
   const body=JSON.parse(captured.init.body);
   assert.equal(body.options,undefined);
   assert.deepEqual(body.data,{full_name:"Test Kişi",account_type:"club",club_name:"Test Kulübü"});
+});
+
+test("signup stores the phone number in user metadata",async()=>{
+  let captured;
+  const request=async(url,init)=>{captured={url,init};return Response.json({access_token:"signup-access",refresh_token:"signup-refresh",expires_in:3600,user:{id:"user-1",email:"test@example.com"}})};
+  await supabaseSignUp({fullName:"Test Kişi",email:"test@example.com",password:"password123",phone:"+905321234567",accountType:"participant"},"http://localhost:5173/",request);
+  assert.equal(JSON.parse(captured.init.body).data.phone,"+905321234567");
 });
 
 test("signup returns the immediate session so the approval gate can handle it",async()=>{

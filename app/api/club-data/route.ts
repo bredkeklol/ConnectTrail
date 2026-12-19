@@ -18,7 +18,7 @@ async function publicGuide(row:ClubRecord,secret:string,clubId:string){
   const guide=JSON.parse(row.payload_json) as RecordPayload;
   const identityCiphertext=String(guide.identityCiphertext||"");
   const photoKey=String(guide.photoKey||"");
-  const {identityCiphertext:_identityCiphertext,photoKey:_photoKey,...safe}=guide;
+  const safe={...guide};delete safe.identityCiphertext;delete safe.photoKey;
   return {...safe,userId:row.target_user_id||String(safe.userId||"")||undefined,identity:await decryptClubIdentity(identityCiphertext,secret),photo:photoKey?photoUrl(row.id,clubId):"",profileSynced:Boolean(guide.profileSynced)} as RecordPayload;
 }
 
@@ -27,7 +27,7 @@ async function listRecords(access:Awaited<ReturnType<typeof getClubAccess>>){
   const rows=results||[];
   const isManager=access.role==="owner"||access.role==="assistant";
   const verifiedPhone=normalizePhone(access.phone||"");
-  const visible=rows.filter(row=>row.kind==="announcement"&&(!row.target_user_id||row.target_user_id===access.userId)||isManager||row.kind==="invitation"&&(row.target_user_id===access.userId||Boolean(verifiedPhone&&normalizePhone(row.target_phone||"")===verifiedPhone)||String((JSON.parse(row.payload_json) as RecordPayload).email||"").trim().toLowerCase()===access.email));
+  const visible=rows.filter(row=>row.kind==="announcement"&&(!row.target_user_id||row.target_user_id===access.userId)||isManager&&row.kind!=="announcement"||row.kind==="invitation"&&(row.target_user_id===access.userId||Boolean(verifiedPhone&&normalizePhone(row.target_phone||"")===verifiedPhone)||String((JSON.parse(row.payload_json) as RecordPayload).email||"").trim().toLowerCase()===access.email));
   const decode=(kind:string)=>visible.filter(row=>row.kind===kind).flatMap(row=>{try{return[JSON.parse(row.payload_json) as RecordPayload]}catch{return[]}});
   const secret=isManager&&rows.some(row=>row.kind==="guide")?await getEncryptionSecret():"";
   const guides=isManager?await Promise.all(rows.filter(row=>row.kind==="guide").map(row=>publicGuide(row,secret,access.clubId))):[];
@@ -59,7 +59,12 @@ async function listRecords(access:Awaited<ReturnType<typeof getClubAccess>>){
   const ownProfile=rows.find(row=>row.kind==="member_profile"&&row.target_user_id===access.userId);
   const profileRow=ownProfile||userGuide;
   if(profileRow){const guideProfile=userGuide?JSON.parse(userGuide.payload_json) as RecordPayload:{};const own=ownProfile?JSON.parse(ownProfile.payload_json) as RecordPayload:{};const profile={...guideProfile,...own,photoKey:own.photoKey||guideProfile.photoKey,identityCiphertext:own.identityCiphertext||guideProfile.identityCiphertext};const profileSecret=await getEncryptionSecret();memberProfile={...profile,identity:await decryptClubIdentity(String(profile.identityCiphertext||""),profileSecret),photo:profile.photoKey?(ownProfile?memberPhotoUrl(ownProfile.id,access.clubId):photoUrl(userGuide?.id||profileRow.id,access.clubId)):""};delete memberProfile.identityCiphertext;delete memberProfile.photoKey}
-  return {role:access.role,announcements:decode("announcement"),guides,members,invitations:decode("invitation"),memberProfile};
+  const parseReview=(row:ClubRecord)=>{try{return[JSON.parse(row.payload_json) as RecordPayload]}catch{return[]}};
+  const reviewRows=rows.filter(row=>row.kind==="club_review");
+  const ownReviewRows=reviewRows.filter(row=>row.target_user_id===access.userId);
+  const reviews=(isManager?reviewRows:ownReviewRows).flatMap(parseReview);
+  const myReviewedEvents=ownReviewRows.flatMap(row=>{try{return[String((JSON.parse(row.payload_json) as RecordPayload).event||"")].filter(Boolean)}catch{return[]}});
+  return {role:access.role,announcements:decode("announcement"),guides,members,invitations:decode("invitation"),memberProfile,reviews,myReviewedEvents,adminNotifications:isManager?decode("admin_notification"):[]};
 }
 
 async function saveRecord(access:Awaited<ReturnType<typeof getClubAccess>>,id:string,kind:string,payload:RecordPayload,targetPhone:string|null=null,targetUserId:string|null=null){
@@ -95,13 +100,29 @@ export async function POST(request:Request){
   try{
     const access=await getClubAccess(request);
     const length=Number(request.headers.get("content-length")||0);if(length>8*1024*1024)throw new ClubAccessError("İstek 8 MB boyut sınırını aşıyor.",413);
-    const body=await request.json() as {action?:string;title?:string;message?:string;recipients?:number;name?:string;phone?:string;userId?:string;eventId?:number;clubName?:string;invitationId?:string|number;status?:string;announcements?:Array<Record<string,unknown>>;guides?:Array<Record<string,unknown>>;invitations?:Array<Record<string,unknown>>;countryCode?:string;email?:string;identity?:string;photo?:string};
+    const body=await request.json() as {action?:string;title?:string;message?:string;recipients?:number;name?:string;phone?:string;userId?:string;eventId?:number;clubName?:string;invitationId?:string|number;status?:string;announcements?:Array<Record<string,unknown>>;guides?:Array<Record<string,unknown>>;invitations?:Array<Record<string,unknown>>;countryCode?:string;email?:string;identity?:string;photo?:string;event?:string;organization?:number;guidance?:number;safety?:number;routeMatch?:number;satisfaction?:number;comment?:string};
     const manager=access.role==="owner"||access.role==="assistant";
     const now=new Date().toISOString();
 
+    if(body.action==="review.create"){
+      const event=String(body.event||"").trim().slice(0,200);
+      const score=(value:unknown)=>{const n=Math.trunc(Number(value));return Number.isFinite(n)&&n>=1&&n<=5?n:null};
+      const organization=score(body.organization),guidance=score(body.guidance),safety=score(body.safety),routeMatch=score(body.routeMatch),satisfaction=score(body.satisfaction);
+      if(!event||organization===null||guidance===null||safety===null||routeMatch===null||satisfaction===null)throw new ClubAccessError("Değerlendirme bilgileri geçersiz.",400);
+      const comment=String(body.comment??"").trim().slice(0,400);
+      const reviewCount=await access.db.prepare("SELECT COUNT(*) AS count FROM club_records_clean_v535 WHERE club_id=? AND kind='club_review' AND target_user_id=?").bind(access.clubId,access.userId).first<{count:number}>();
+      if(Number(reviewCount?.count||0)>=100)throw new ClubAccessError("En fazla 100 yürüyüş değerlendirmesi kaydedebilirsiniz.",409);
+      const id=`club_review:${access.clubId}:${access.userId}:${encodeURIComponent(event.toLocaleLowerCase("tr-TR"))}`;
+      const existing=await access.db.prepare("SELECT id FROM club_records_clean_v535 WHERE club_id=? AND id=?").bind(access.clubId,id).first();
+      if(existing)throw new ClubAccessError("Bu yürüyüşü daha önce değerlendirdiniz.",409);
+      const review={id:Date.now(),event,organization,guidance,safety,routeMatch,satisfaction,comment,createdAt:new Intl.DateTimeFormat("tr-TR",{dateStyle:"long"}).format(new Date())};
+      await saveRecord(access,id,"club_review",review,null,access.userId);
+      return Response.json({ok:true,review},{headers:{"cache-control":"no-store"}});
+    }
+
     if(body.action==="guide.profile"){
       const name=String(body.name||"").trim().slice(0,120);const countryCode=String(body.countryCode||"TR").trim().slice(0,2).toUpperCase();
-      const email=String(body.email||"").trim().slice(0,254);const identity=String(body.identity||"").trim().slice(0,24);const phone=String(body.phone||"").trim().slice(0,40);const phoneDigits=normalizePhone(phone);const verifiedPhone=normalizePhone(access.phone||"");
+      const email=access.email.trim().slice(0,254).toLowerCase();const identity=String(body.identity||"").trim().slice(0,24);const phone=String(body.phone||"").trim().slice(0,40);const phoneDigits=normalizePhone(phone);const verifiedPhone=normalizePhone(access.phone||"");
       if(!name||phoneDigits.length<4||phoneDigits.length>15)throw new ClubAccessError("Ad soyad ve geçerli telefon numarası gerekli.",400);
       if(countryCode==="TR"&&identity&&!/^\d{11}$/.test(identity))throw new ClubAccessError("T.C. kimlik numarası 11 rakam olmalıdır.",400);
       const matched=await access.db.prepare("SELECT id,payload_json,target_user_id,target_phone FROM club_records_clean_v535 WHERE club_id=? AND kind='guide' AND (target_user_id=? OR (?<>'' AND (id=? OR id=?))) LIMIT 1").bind(access.clubId,access.userId,verifiedPhone,guideId(access.clubId,verifiedPhone),`guide:${verifiedPhone}`).first<{id:string;payload_json:string;target_user_id:string|null;target_phone:string|null}>();

@@ -24,6 +24,7 @@ Kaynak kodu `app/` altındadır; API uçları `app/api/*/route.ts` dosyalarında
   - `NETGSM_REFRESH_TOKEN` — Netgsm portalından alınan API anahtarı (OTP SMS doğrulaması için)
   - `NETGSM_SENDER` — Netgsm hesabına kayıtlı gönderici başlığı (ör. `CONNECTTRAIL`, `NETGSM`)
   - `NETGSM_X_CLIENT` — yalnızca kurumsal OTP hesabı kullananlar için `enterprise` (isteğe bağlı)
+  - `SUPABASE_SERVICE_ROLE_KEY` — Supabase `service_role`/secret gizli anahtarı; yalnızca sunucuda kullanılır. Üretimde zorunludur: telefonla yeni hesap oluşturma (`/api/auth/phone/register`) ve "Şifremi unuttum" kod doğrulamasından sonra Supabase oturumu oluşturma bu anahtar olmadan çalışmaz. Var olan hesapla telefon + şifre girişi anahtarsız çalışır.
 
 `.env*` dosyaları ve sunucu gizli anahtarları depoya eklenmez. Supabase publishable key tarayıcıda kullanılmak üzere herkese açıktır; `service_role` anahtarı kaynak koduna konmaz.
 
@@ -59,17 +60,17 @@ Canlı tablolar (`live_walkers`, `live_safety_alerts`, `live_route_tracks`, `liv
 
 Ayrıntılar için [SUPABASE_KURULUM.md](./SUPABASE_KURULUM.md) ve [SUPABASE_BAGLANTI_BILGILERI.md](./SUPABASE_BAGLANTI_BILGILERI.md) dosyalarına bakın:
 
-1. Supabase projesinde Email sağlayıcısını açın.
+1. Supabase projesinde Email sağlayıcısını açın ve **Authentication → Sign In / Providers → Email → Allow new users to sign up (public signup) ayarını KAPALI** tutun. Hesap oluşturma yalnızca sunucuda `SUPABASE_SERVICE_ROLE_KEY` ile Supabase Admin API üzerinden yapılır. Public signup açık kalırsa herkes publishable key ile istediği e-postayla oturum alabilir ve e-posta adresli davetler / `CLUB_OWNER_EMAIL` eşleşmeleri doğrulanmamış e-postaya dayanır.
 2. `supabase/migrations/20261027115620_connecttrail_auth_club_schema.sql` dosyasını SQL Editor veya `supabase db push` ile uygulayın.
-3. Site URL / Redirect URLs ve SMTP ayarlarını yapılandırın.
-4. Uygulama kayıt akışında `profiles`, gerekiyorsa `clubs` + `club_members` (`admin/approved`) satırları oluşur.
+3. Site URL / Redirect URLs ayarlarını yapılandırın; hesap oluşturma sunucu Admin API'sinde `email_confirm: true` ile yapıldığından SMTP veya doğrulama e-postası gerekmez.
+4. Uygulama kayıt akışında telefon numarasından türetilen dahili e-posta ile `profiles`, gerekiyorsa `clubs` + `club_members` (`admin/approved`) satırları oluşur.
 
 Supabase hesap kimliği, profil ve ilk kulüp üyeliğini tutar. Etkinlikler, canlı yürüyüş verileri, rota arşivi ve kulüp kayıtları Cloudflare D1/R2 tarafındadır.
 
 ## Mimari özeti
 
 - **İstemci (`app/page.tsx`):** Oturum `localStorage` içinde tutulur; API çağrıları `apiFetch` ile `Authorization: Bearer` ve `x-connecttrail-club-id` başlıklarını gönderir. Sunucu oturumu `/api/auth/session` üzerinden HttpOnly `ct_session` çerezine dönüştürülür (harita döşemeleri gibi `<img>` istekleri bu çerezi kullanır).
-- **Kimlik doğrulama (`app/server-identity.ts`):** Her istekte Supabase `/auth/v1/user` üzerinden token doğrulanır. Yeni hesaplar Supabase e-posta doğrulaması kapalıyken oluşturulur ve girişten önce Netgsm OTP SMS koduyla telefon doğrulaması (`/api/phone/send`, `/api/phone/verify`) yapılır; isteğe bağlı olarak Supabase `account_approvals` tablosundan yönetici onayı da kullanılabilir. Cookie tabanlı mutasyonlarda `Origin` kontrolü yapılır.
+- **Kimlik doğrulama (`app/server-identity.ts`):** Her istekte Supabase `/auth/v1/user` üzerinden token doğrulanır. Giriş telefon numarası + şifre ile yapılır (`/api/auth/phone/login`). Yeni hesap formunda ad, telefon numarası, şifre, hesap türü ve kulüp adı alınır; Netgsm OTP SMS kodu gönderilir, kod doğrulandıktan sonra Supabase hesabı telefon numarasından türetilen dahili adresle sunucuda Admin API (`service_role`, `email_confirm: true`) üzerinden oluşturulur ve oturum açılır (`/api/auth/phone/register`, `/api/auth/phone/register/send`). Public signup kapalıdır; istemci Supabase signup ucunu kullanmaz. Şifre unutulduğunda kayıtlı telefon numarasına Netgsm ile giriş kodu gönderilir; kod doğrulanınca sunucu Supabase `service_role` ile oturum oluşturur (`/api/auth/phone-login/send`, `/api/auth/phone-login/verify`). SMS kodu yalnızca yeni hesap doğrulamasında ve şifre unutulduğunda istenir. İsteğe bağlı olarak Supabase `account_approvals` tablosundan yönetici onayı da kullanılabilir. Cookie tabanlı mutasyonlarda `Origin` kontrolü yapılır.
 - **Kulüp erişimi (`app/club-access-server.ts`):** Kullanıcılar yalnızca açık üyelik kaydı, davet veya yapılandırılmış kulüp sahibi e-postası ile kulübe bağlanır; otomatik üyelik yoktur. Çoklu kulüp seçimi `x-connecttrail-club-id` başlığıyla yapılır.
 - **Etkinlikler (`app/api/events/route.ts`):** Yayınlama/iptal/onaylama kulüp yöneticilerine; canlı başlatma ve tamamlama yöneticilere veya atanmış ana rehbere; katılım yanıtı yalnızca yayındaki açık etkinliklere açıktır. Katılım onayı kullanıcı kimliği ile hedeflenir.
 - **Canlı yürüyüş (`app/api/live-walkers/route.ts`):** Konum, SOS, rota dışı uyarıları, canlı rota ve ayarlar; kulüp yöneticisi/atanmış rehber/onaylı katılımcı yetkileriyle sınırlıdır.
@@ -78,14 +79,15 @@ Supabase hesap kimliği, profil ve ilk kulüp üyeliğini tutar. Etkinlikler, ca
 
 ## Telefon SMS doğrulaması (Netgsm)
 
-Yeni kullanıcı kayıt olduktan sonra uygulama otomatik giriş yapmaz; telefon numarasını girer ve Netgsm OTP SMS API'si ile gönderilen 6 haneli kodu doğrular. Kod D1'de `phone_verifications` tablosunda hash'lenerek 5 dakika saklanır; 60 saniye tekrar gönderme aralığı ve 5 deneme sınırı vardır. Netgsm access token'ı D1'deki `netgsm_tokens` tablosunda önbelleğe alınır (`drizzle/0015_modern_inhumans.sql` veya çalışma zamanında otomatik tablo oluşturma).
+Giriş telefon numarası + şifre ile yapılır. Yeni hesap oluşturma formunda telefon numarası zorunludur; Netgsm OTP SMS API'si ile 6 haneli kod gönderilir ve doğrulama ekranında girilir. Kod doğrulandıktan sonra Supabase hesabı sunucuda Admin API (`service_role`, `email_confirm: true`) ile oluşturulur ve oturum açılır. Şifre unutulduğunda "Şifremi unuttum" ekranından kayıtlı telefon numarası girilir; Netgsm ile giriş kodu gönderilir ve kod doğrulandığında Supabase oturumu açılır. Kodlar D1'de `phone_verifications`, `phone_signup_codes` ve `phone_login_codes` tablolarında hash'lenerek 5 dakika saklanır; 60 saniye tekrar gönderme aralığı ve 5 deneme sınırı vardır. Hesap oluşturma ve "Şifremi unuttum" oturumu için `SUPABASE_SERVICE_ROLE_KEY` zorunludur; var olan bir hesapla telefon + şifre girişi bu anahtar olmadan çalışır. Netgsm access token'ı D1'deki `netgsm_tokens` tablosunda önbelleğe alınır (`drizzle/0015_modern_inhumans.sql`, `drizzle/0016_phone_login_codes.sql` veya çalışma zamanında otomatik tablo oluşturma).
 
 Kurulum:
-1. Netgsm portalında OTP SMS paketi/aboneliği ve kayıtlı gönderici başlığı (`NETGSM_SENDER`) hazırlayın.
+1. Netgsm portalında OTP SMS paketi/aboneliği ve kayıtlı gönderici başlığı hazırlayın. Kod gönderimi, `NETGSM_SENDER` tanımlı değilse hesaptaki kullanılabilir ilk kayıtlı başlığı `GET /sms/v3/senders` üzerinden otomatik seçer.
 2. Portal → **Abonelik İşlemleri → Alt Kullanıcı Hesapları → API Anahtarı** ile API anahtarını alın (`NETGSM_REFRESH_TOKEN`).
-3. Yerel `.env` dosyasına veya Cloudflare Sites ortam gizli değişkenlerine `NETGSM_REFRESH_TOKEN` ve `NETGSM_SENDER` ekleyin.
-4. Supabase Authentication → Providers → Email bölümünde **Confirm email** kapalı olmalıdır (SMTP gerekmez). İsteğe bağlı yönetici onayı için `supabase/migrations/20261216120000_account_approval.sql` çalıştırılabilir.
+3. Yerel `.env` dosyasına veya Cloudflare Sites ortam gizli değişkenlerine `NETGSM_REFRESH_TOKEN` ekleyin; isterseniz belirli bir başlık için `NETGSM_SENDER` tanımlayın. Hesap oluşturma ve "Şifremi unuttum" akışı için ayrıca `SUPABASE_SERVICE_ROLE_KEY` veya `SUPABASE_SECRET_KEY` ekleyin (service_role/secret anahtarı istemciye asla verilmez).
+4. Supabase Authentication → Sign In / Providers → Email bölümünde **Allow new users to sign up (public signup) kapalı** olmalıdır; hesap oluşturma yalnızca sunucudaki Admin API üzerinden yapılır. SMTP / doğrulama e-postası gerekmez. İsteğe bağlı yönetici onayı için `supabase/migrations/20261216120000_account_approval.sql` çalıştırılabilir.
 5. Netgsm API anahtarını değiştirdiyseniz D1'deki `netgsm_tokens` satırını silin.
+6. Eski e-posta hesaplarını Supabase'den silmek için `SUPABASE_SERVICE_ROLE_KEY` tanımlıyken önce deneme modunda (`node scripts/delete-supabase-accounts.mjs`), ardından `node scripts/delete-supabase-accounts.mjs --yes` komutunu çalıştırın.
 
 ## Testler
 

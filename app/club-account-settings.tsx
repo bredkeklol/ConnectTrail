@@ -1,5 +1,5 @@
 'use client';
-import {appStorage,apiFetch,currentProfileName,readClubProfileSaveResponse,activeClubId,setActiveClubId} from './clean-storage';
+import {appStorage,apiFetch,readClubProfileSaveResponse,activeClubId,setActiveClubId} from './clean-storage';
 import {useEffect,useState} from 'react';
 import {SUPABASE_SESSION_KEY} from './supabase-auth';
 export function clubAuthHeaders(){

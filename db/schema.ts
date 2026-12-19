@@ -165,6 +165,18 @@ export const phoneVerifications = sqliteTable("phone_verifications", {
   updatedAt: integer("updated_at").notNull(),
 });
 
+export const phoneLoginCodes = sqliteTable("phone_login_codes", {
+  phone: text("phone").primaryKey(),
+  userId: text("user_id").notNull(),
+  email: text("email").notNull(),
+  codeSalt: text("code_salt"),
+  codeHash: text("code_hash"),
+  expiresAt: integer("expires_at"),
+  attempts: integer("attempts").notNull().default(0),
+  lastSentAt: integer("last_sent_at").notNull().default(0),
+  updatedAt: integer("updated_at").notNull(),
+});
+
 export const netgsmTokens = sqliteTable("netgsm_tokens", {
   id: text("id").primaryKey(),
   accessToken: text("access_token"),

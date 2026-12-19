@@ -19,14 +19,14 @@ export async function getAuthenticatedIdentity(request: Request): Promise<Authen
   return {id:user.id,email:user.email.trim().toLowerCase(),phone:user.phone_confirmed_at?user.phone||'': '',authorization};
 }
 
-async function isPhoneVerified(userId: string) {
+async function verifiedPhoneFor(userId: string) {
   try {
     const { env } = await import("cloudflare:workers");
-    if (!env.DB) return false;
-    const row = await env.DB.prepare("SELECT status FROM phone_verifications WHERE user_id=?").bind(userId).first<{status:string}>();
-    return row?.status === "verified";
+    if (!env.DB) return "";
+    const row = await env.DB.prepare("SELECT phone FROM phone_verifications WHERE user_id=? AND status='verified'").bind(userId).first<{phone:string|null}>();
+    return row?.phone || "";
   } catch {
-    return false;
+    return "";
   }
 }
 
@@ -41,7 +41,8 @@ export async function getIdentity(request:Request){
   throw new IdentityError('Hesap onay durumu doğrulanamadı.',503);
  }
  if(approvalStatus==='rejected')throw new IdentityError('Hesabınız yönetici tarafından reddedildi.',403);
- if(approvalStatus!=='approved'&&!(await isPhoneVerified(identity.id)))throw new IdentityError('Telefon doğrulaması veya yönetici onayı gerekiyor.',403);
- return identity;
+ const phone=identity.phone||await verifiedPhoneFor(identity.id);
+ if(approvalStatus!=='approved'&&!phone)throw new IdentityError('Telefon doğrulaması veya yönetici onayı gerekiyor.',403);
+ return {...identity,phone};
 }
 export function identityFailure(error:unknown){return Response.json({error:error instanceof IdentityError?error.message:'Servise şu anda ulaşılamıyor.'},{status:error instanceof IdentityError?error.status:503,headers:{'cache-control':'no-store'}})}

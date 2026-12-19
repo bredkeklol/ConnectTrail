@@ -38,16 +38,23 @@ export async function POST(request: Request) {
     const now = Date.now();
     if (now > row.expires_at) return jsonError("Kodun süresi doldu. Yeni bir kod isteyin.", 400);
     if (row.attempts >= PHONE_MAX_ATTEMPTS) return jsonError("Çok fazla hatalı deneme yapıldı. Yeni bir kod isteyin.", 429);
+    const other = await db.prepare("SELECT user_id FROM phone_verifications WHERE phone=? AND status='verified' AND user_id<>? LIMIT 1").bind(row.phone, identity.id).first<{ user_id: string }>();
+    if (other) return jsonError("Bu telefon numarası başka bir hesaba bağlı. Lütfen destekle iletişime geçin.", 409);
+    const reserved = await db.prepare("UPDATE phone_verifications SET attempts=attempts+1, updated_at=? WHERE user_id=? AND status='pending' AND code_hash=? AND attempts<? RETURNING attempts").bind(now, identity.id, row.code_hash, PHONE_MAX_ATTEMPTS).first<{ attempts: number }>();
+    if (!reserved) return jsonError("Çok fazla hatalı deneme yapıldı. Yeni bir kod isteyin.", 429);
     const submittedHash = await hashOtpCode(code, row.code_salt);
     if (!constantTimeEqual(submittedHash, row.code_hash)) {
-      const nextAttempts = row.attempts + 1;
-      await db.prepare("UPDATE phone_verifications SET attempts=?,updated_at=? WHERE user_id=?").bind(nextAttempts, now, identity.id).run();
-      const remaining = Math.max(0, PHONE_MAX_ATTEMPTS - nextAttempts);
+      const remaining = Math.max(0, PHONE_MAX_ATTEMPTS - reserved.attempts);
       return jsonError(remaining ? `Kod hatalı. Kalan deneme hakkı: ${remaining}.` : "Çok fazla hatalı deneme yapıldı. Yeni bir kod isteyin.", remaining ? 400 : 429, { attemptsRemaining: remaining });
     }
-    await db.prepare(
-      "UPDATE phone_verifications SET status='verified',verified_at=?,code_salt=NULL,code_hash=NULL,expires_at=NULL,attempts=0,updated_at=? WHERE user_id=?",
-    ).bind(now, now, identity.id).run();
+    const verified = await db.prepare(
+      "UPDATE phone_verifications SET status='verified',verified_at=?,code_salt=NULL,code_hash=NULL,expires_at=NULL,attempts=0,updated_at=? WHERE user_id=? AND status='pending' AND code_hash=? RETURNING user_id",
+    ).bind(now, now, identity.id, row.code_hash).first<{ user_id: string }>();
+    if (!verified) {
+      const current = await db.prepare("SELECT phone,status FROM phone_verifications WHERE user_id=?").bind(identity.id).first<{ phone: string; status: string }>();
+      if (current?.status === "verified") return Response.json({ ok: true, verified: true, phone: current.phone }, { headers: noStore });
+      return jsonError("Önce doğrulama kodu isteyin.", 400);
+    }
     return Response.json({ ok: true, verified: true, phone: row.phone }, { headers: noStore });
   } catch (error) {
     if (error instanceof IdentityError) return identityFailure(error);

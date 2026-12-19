@@ -16,14 +16,46 @@ import {matchingLiveStats} from "./live-event-stats";
 import {findLiveGuideWalker,liveWalkerDisplayPositions,selectLiveRouteForViewer} from "./live-safety";
 
 import { ClubPasswordForm, ClubAccessPanel, ClubChooser, clubAuthHeaders } from "./club-account-settings";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { City, Country, State } from "country-state-city";
-import { SUPABASE_SESSION_KEY, mergeRefreshedSession, supabaseCompleteOnboarding, supabaseLoadApprovalStatus, supabaseLoadUser, supabaseRecoverySessionFromUrl, supabaseRefreshSession, supabaseRequestPasswordReset, supabaseRevokeSession, supabaseSignInWithPassword, supabaseSignUp, supabaseUpdatePassword, supabaseValidateSession, type ConnectTrailSignup, type SupabaseSession } from "./supabase-auth";
+import { SUPABASE_SESSION_KEY, isInvalidSessionError, mergeRefreshedSession, supabaseCompleteOnboarding, supabaseLoadApprovalStatus, supabaseLoadUser, supabaseRecoverySessionFromUrl, supabaseRefreshSession, supabaseRevokeSession, supabaseUpdatePassword, supabaseValidateSession, type SupabaseSession } from "./supabase-auth";
+import { normalizeInternationalMobile } from "./phone-verification";
 import { acknowledgeConnectTrailBackgroundLocations, readConnectTrailBackgroundLocations, requestConnectTrailMobilePermissions, saveConnectTrailMedia, startConnectTrailBackgroundTracking, stopConnectTrailBackgroundTracking } from "./mobile-runtime";
 import { compactLiveRoutePoints, liveRouteDisplayPoints } from "./live-route-buffer";
 import { isOffRoute, LIVE_INTERVAL_CHOICES, normalizeLiveSettings, type LiveInterval, type LiveSettings } from "./live-settings";
 import type { RoutePoint } from "./route-types";
+type PhoneSignupInput={fullName:string;phone?:string;password:string;accountType:"participant"|"club";clubName?:string};
+
+const PHONE_COUNTRY_OPTIONS=(()=>{
+  let displayNames:Intl.DisplayNames|null=null;
+  try{displayNames=new Intl.DisplayNames(["tr"],{type:"region"})}catch{}
+  const rows=Country.getAllCountries().flatMap(country=>{
+    const isoCode=String(country.isoCode||"").toUpperCase();
+    const dialCode=String(country.phonecode||"").replace(/\D/g,"");
+    if(isoCode.length!==2||!dialCode)return [];
+    let name=country.name;
+    try{name=displayNames?.of(isoCode)||name}catch{}
+    const flag=String.fromCodePoint(...[...isoCode].map(char=>127397+char.charCodeAt(0)));
+    return [{isoCode,name,dialCode,label:`${flag} +${dialCode} ${name}`}];
+  });
+  rows.sort((a,b)=>a.isoCode==="TR"?-1:b.isoCode==="TR"?1:a.label.localeCompare(b.label,"tr"));
+  return rows;
+})();
+const phoneCountryFor=(isoCode:string)=>PHONE_COUNTRY_OPTIONS.find(item=>item.isoCode===isoCode)||PHONE_COUNTRY_OPTIONS.find(item=>item.isoCode==="TR")!;
+const composeAuthPhone=(isoCode:string,nationalInput:string)=>{
+  const raw=nationalInput.trim();
+  if(raw.startsWith("+"))return normalizeInternationalMobile(raw);
+  const digits=raw.replace(/\D/g,"").replace(/^0+/,"");
+  if(!digits)return null;
+  const country=phoneCountryFor(isoCode);
+  if(country.isoCode==="TR"){
+    const national=digits.length===11&&digits.startsWith("0")?digits.slice(1):digits;
+    return /^5\d{9}$/.test(national)?`+90${national}`:null;
+  }
+  const full=`${country.dialCode}${digits}`;
+  return digits.length>=4&&full.length>=8&&full.length<=15?`+${full}`:null;
+};
 
 type Role = "participant" | "club";
 type Language = "tr" | "en";
@@ -33,7 +65,7 @@ type Attendance = "joining" | "not-joining" | "thinking";
 type MapLayer = "standard" | "satellite" | "terrain" | "offline";
 type MapViewMode = "2d" | "3d";
 type EventPhoto = { id:string; key:string; url:string; name:string; caption:string; uploadedAt:string };
-type RoutePhoto = { id:string; dataUrl:string; routeName:string; eventId?:number; capturedAt:string; latitude:number; longitude:number; accuracy:number; altitude:number|null; guideName:string; ownerId?:string; ownerName?:string; ownerRole?:"Katılımcı"|"Ana Rehber"|"Artçı Rehber"; syncStatus:"pending"|"synced"; x:number; y:number };
+type RoutePhoto = { id:string; dataUrl:string; key?:string; routeName:string; eventId?:number; capturedAt:string; latitude:number; longitude:number; accuracy:number; altitude:number|null; guideName:string; ownerId?:string; ownerName?:string; ownerRole?:"Katılımcı"|"Ana Rehber"|"Artçı Rehber"; syncStatus:"pending"|"synced"; x:number; y:number };
 const safeRoutePoints=(value:unknown):RoutePoint[]=>Array.isArray(value)?value.filter((point):point is RoutePoint=>Boolean(point&&typeof point==="object"&&Number.isFinite(point.lat)&&Number.isFinite(point.lon)&&Math.abs(point.lat)<=90&&Math.abs(point.lon)<=180)):[];
 type LiveWalker = {userId:string;name:string;lat:number;lon:number;hasAvatar:boolean;updatedAt:number;self:boolean;heading?:number};
 type LiveSafetyAlert = {id:string;userId:string;name:string;kind:"sos"|"off-route";lat:number;lon:number;distanceM:number|null;createdAt:number};
@@ -83,11 +115,6 @@ const estimateEventDurationMinutes=(distanceValue:number,elevationValue=0)=>{
   const rawMinutes=(distanceKm/4)*60+(elevationGainM/600)*60;
   return Math.max(15,Math.ceil(rawMinutes/5)*5);
 };
-const countryCodes = "AF AL DZ AD AO AG AR AM AU AT AZ BS BH BD BB BY BE BZ BJ BT BO BA BW BR BN BG BF BI CV KH CM CA CF TD CL CN CO KM CG CD CR CI HR CU CY CZ DK DJ DM DO EC EG SV GQ ER EE SZ ET FJ FI FR GA GM GE DE GH GR GD GT GN GW GY HT HN HU IS IN ID IR IQ IE IL IT JM JP JO KZ KE KI KP KR KW KG LA LV LB LS LR LY LI LT LU MG MW MY MV ML MT MH MR MU MX FM MD MC MN ME MA MZ MM NA NR NP NL NZ NI NE NG MK NO OM PK PW PA PG PY PE PH PL PT QA RO RU RW KN LC VC WS SM ST SA SN RS SC SL SG SK SI SB SO ZA SS ES LK SD SR SE CH SY TW TJ TZ TH TL TG TO TT TN TR TM TV UG UA AE GB US UY UZ VU VA VE VN YE ZM ZW PS XK".split(" ");
-const countryNames = (() => {
-  const names = new Intl.DisplayNames(["tr"], { type: "region" });
-  return countryCodes.map(code => names.of(code) || code).sort((a,b) => a.localeCompare(b,"tr"));
-})();
 
 type ProfileMenuIconName = "profile"|"history"|"routes"|"notifications"|"privacy"|"legal"|"club"|"social"|"guides"|"security"|"performance";
 function ProfileMenuIcon({name}:{name:ProfileMenuIconName}){
@@ -163,9 +190,116 @@ const syncEventAnnouncement=(event:ManagedEvent,createIfMissing=false)=>{
   const notice:Announcement={id:existing?.id||Date.now()+3,title:event.cancelledAt?"Etkinlik iptal edildi":"Yeni etkinlik yayınlandı",message:eventNoticeMessage(event),sentAt:event.cancelledAt||existing?.sentAt||event.publishedAt||new Date().toISOString(),recipients:existing?.recipients||event.responses.length,eventId:event.id,eventName:event.name,kind:"announcement"};
   const next=[notice,...announcements.filter(item=>!(item.eventId===event.id&&isPublishedEventNotice(item)))];
   appStorage.setItem("patikayolcusu-announcements",JSON.stringify(next));
-  if(event.cancelledAt){try{const readIds:number[]=JSON.parse(appStorage.getItem("patikayolcusu-read-announcements")||"[]");appStorage.setItem("patikayolcusu-read-announcements",JSON.stringify(readIds.filter(id=>id!==notice.id)))}catch{}}
+  if(event.cancelledAt){try{const readIds:number[]=JSON.parse(appStorage.getItem("patikayolcusu-read-announcements")||"[]");void persistUserPreference("readAnnouncements",readIds.filter(id=>id!==notice.id))}catch{}}
   window.dispatchEvent(new Event("patikayolcusu-announcements-updated"));
 };
+const normalizeNoticeText=(value:unknown)=>String(value??"").trim().replace(/\s+/g," ").toLocaleLowerCase("tr-TR");
+const announcementMergeKey=(item:Announcement)=>{
+  if(item.eventId!==undefined){
+    const kind=item.kind??"announcement";
+    if(kind==="assignment"||kind==="approval")return `${kind}:${item.eventId}:${normalizeNoticeText(item.recipientName)}`;
+    if(kind==="capacity")return `capacity:${item.eventId}`;
+    if(kind==="announcement")return `published:${item.eventId}`;
+  }
+  return `id:${String(item.id)}`;
+};
+const announcementSignature=(item:Announcement)=>[
+  item.kind??"announcement",
+  normalizeNoticeText(item.title),
+  normalizeNoticeText(item.message),
+  normalizeNoticeText(item.recipientName),
+].join("|");
+const mergeAnnouncements=(local:Announcement[],remote:Announcement[])=>{
+  const merged=new Map<string,Announcement>();
+  const signatureKeys=new Map<string,string>();
+  const add=(item:Announcement)=>{
+    const key=announcementMergeKey(item);
+    const signature=announcementSignature(item);
+    const targetKey=merged.has(key)?key:(signatureKeys.get(signature)||key);
+    const existing=merged.get(targetKey);
+    if(existing)merged.set(targetKey,{...item,id:announcementSignature(existing)===signature?existing.id:item.id,kind:existing.kind??item.kind});
+    else merged.set(targetKey,item);
+    signatureKeys.set(signature,targetKey);
+  };
+  local.forEach(add);
+  remote.forEach(add);
+  return [...merged.values()].sort((a,b)=>Date.parse(b.sentAt)-Date.parse(a.sentAt));
+};
+
+const mergeClubReviews=(local:ClubReview[],remote:ClubReview[])=>{
+  const merged=new Map<string,ClubReview>();
+  [...remote,...local].forEach(item=>{
+    if(item&&typeof item.event==="string")merged.set(String(item.id??`${item.event}:${item.createdAt}`),item);
+  });
+  return [...merged.values()];
+};
+
+const migrateLocalClubReviews=async(local:ClubReview[],serverReviewedEvents:string[])=>{
+  const serverEvents=new Set(serverReviewedEvents);
+  const migrated:ClubReview[]=[];
+  const migratedEvents=new Set<string>();
+  for(const item of local){
+    if(!item||typeof item.event!=="string"||!item.event.trim())continue;
+    if(serverEvents.has(item.event)||appStorage.getItem(`patikayolcusu-reviewed:${item.event}`)!=="1")continue;
+    try{
+      const response=await apiFetch("/api/club-data",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"review.create",event:item.event,organization:item.organization,guidance:item.guidance,safety:item.safety,routeMatch:item.routeMatch,satisfaction:item.satisfaction,comment:item.comment||""})});
+      if(!response.ok)continue;
+      const created=await response.json() as {review?:ClubReview};
+      if(created.review){migrated.push(created.review);migratedEvents.add(created.review.event)}
+    }catch{/* Bir sonraki eşitlemede yeniden denenir. */}
+  }
+  return {migrated,cleanedLocal:local.filter(item=>!item||!migratedEvents.has(item.event))};
+};
+
+type CentralUserPreferences={participantAlerts?:Record<string,boolean>;consents?:Record<string,boolean>;readAnnouncements?:Array<string|number>;dismissedHistoryRoutes?:number[]};
+const USER_PREF_STORAGE:Record<keyof CentralUserPreferences,string>={
+  participantAlerts:"patikayolcusu-participant-alerts",
+  consents:"patikayolcusu-consents",
+  readAnnouncements:"patikayolcusu-read-announcements",
+  dismissedHistoryRoutes:"patikayolcusu-dismissed-history-routes",
+};
+const readUserPreference=<K extends keyof CentralUserPreferences>(key:K):CentralUserPreferences[K]|undefined=>{
+  try{const raw=appStorage.getItem(USER_PREF_STORAGE[key]);if(!raw)return undefined;const parsed=JSON.parse(raw);return parsed??undefined}catch{return undefined}
+};
+const USER_PREF_PENDING_KEY="patikayolcusu-pending-user-preferences";
+const readPendingPreferenceKeys=():string[]=>{try{const parsed=JSON.parse(appStorage.getItem(USER_PREF_PENDING_KEY)||"[]");return Array.isArray(parsed)?parsed.filter((item):item is string=>typeof item==="string"):[]}catch{return[]}};
+const writePendingPreferenceKeys=(keys:string[])=>{try{if(keys.length)appStorage.setItem(USER_PREF_PENDING_KEY,JSON.stringify([...new Set(keys)]));else appStorage.removeItem(USER_PREF_PENDING_KEY)}catch{/* Bekleyen tercih işareti yazılamadı. */}};
+const markPreferencePending=(key:string,pending:boolean)=>{const current=readPendingPreferenceKeys();writePendingPreferenceKeys(pending?[...current,key]:current.filter(item=>item!==key))};
+const pushUserPreferences=async(patch:CentralUserPreferences)=>{
+  try{const response=await apiFetch("/api/user-preferences",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({preferences:patch})});if(response.ok){const sent=new Set(Object.keys(patch));writePendingPreferenceKeys(readPendingPreferenceKeys().filter(key=>!sent.has(key)))}return response.ok}catch{return false}
+};
+const persistUserPreference=async<K extends keyof CentralUserPreferences>(key:K,value:NonNullable<CentralUserPreferences[K]>)=>{
+  try{appStorage.setItem(USER_PREF_STORAGE[key],JSON.stringify(value))}catch{/* Yerel önbellek yazılamasa da sunucu kaydı denenir. */}
+  markPreferencePending(key,true);
+  return pushUserPreferences({[key]:value} as CentralUserPreferences);
+};
+
+const ROUTE_PHOTO_CACHE_KEY="patikayolcusu-live-route-photos";
+const readRoutePhotoCache=()=>{
+  try{const parsed=JSON.parse(appStorage.getItem(ROUTE_PHOTO_CACHE_KEY)||"[]");return Array.isArray(parsed)?parsed.filter((item):item is RoutePhoto=>Boolean(item)&&typeof item==="object"&&typeof item.id==="string"):[]}catch{return[]}
+};
+const writeRoutePhotoCache=(photos:RoutePhoto[])=>{
+  try{appStorage.setItem(ROUTE_PHOTO_CACHE_KEY,JSON.stringify(photos))}catch{/* Yerel önbellek yazılamadı. */}
+  window.dispatchEvent(new Event("patikayolcusu-route-photos-updated"));
+};
+const mergeRoutePhotoLists=(local:RoutePhoto[],remote:RoutePhoto[])=>{
+  const merged=new Map<string,RoutePhoto>();
+  [...remote,...local].forEach(photo=>{if(photo&&typeof photo.id==="string")merged.set(photo.id,photo)});
+  return [...merged.values()];
+};
+const uploadRoutePhotoToServer=async(photo:RoutePhoto):Promise<RoutePhoto|null>=>{
+  try{
+    const blob=await (await fetch(photo.dataUrl)).blob();
+    const form=new FormData();
+    form.append("file",new File([blob],`${photo.id}.jpg`,{type:blob.type||"image/jpeg"}));
+    form.append("metadata",JSON.stringify({routeName:photo.routeName,eventId:photo.eventId,ownerId:photo.ownerId,ownerName:photo.ownerName,ownerRole:photo.ownerRole,guideName:photo.guideName,capturedAt:photo.capturedAt,latitude:photo.latitude,longitude:photo.longitude,accuracy:photo.accuracy,altitude:photo.altitude,x:photo.x,y:photo.y}));
+    const response=await apiFetch("/api/route-photos",{method:"POST",body:form});
+    if(!response.ok)return null;
+    const data=await response.json() as {photo?:RoutePhoto};
+    return data.photo&&typeof data.photo.id==="string"?data.photo:null;
+  }catch{return null}
+};
+
 const replaceClubNameInValue=(value:unknown,previous:string,next:string):unknown=>{
   if(typeof value==="string")return previous.length>3?value.replaceAll(previous,next):value;
   if(Array.isArray(value))return value.map(item=>replaceClubNameInValue(item,previous,next));
@@ -442,8 +576,6 @@ function getParticipantPdfDetail(name:string) {
   return fallback;
 }
 
-const hikers = [];
-
 const hikingClubs: HikingClub[] = [];
 
 function openPdfPage(html: string) {
@@ -494,7 +626,7 @@ export default function Home() {
   const currentParticipant = currentProfileName();
   const accountPhoto=useAccountPhoto();
   const [role, setRole] = useState<Role | null>(null);
-  const [accountType, setAccountType] = useState<Role | null>(null);
+  const [, setAccountType] = useState<Role | null>(null);
   const [accountReady, setAccountReady] = useState(false);
   const [authReady,setAuthReady]=useState(false);
   const [authSession,setAuthSession]=useState<SupabaseSession|null>(null);
@@ -504,34 +636,6 @@ export default function Home() {
   const [clubMembershipChecked,setClubMembershipChecked]=useState(false);
   const [,setServerSessionError]=useState("");
   const [serverSessionRetry,setServerSessionRetry]=useState(0);
-  useEffect(()=>{
-    if(!authSession?.access_token){setServerSessionReady(false);setServerSessionError("");return}
-    let cancelled=false;let retryTimer:number|undefined;
-    setServerSessionReady(false);setServerSessionError("");
-    const establishServerSession=async()=>{
-      const controller=new AbortController();
-      const timeout=window.setTimeout(()=>controller.abort(),10000);
-      try{
-        let response=await apiFetch('/api/auth/session',{method:'POST',signal:controller.signal});
-        if(response.status===401&&authSession.refresh_token){
-          const refreshed=mergeRefreshedSession(authSession,await supabaseRefreshSession(authSession.refresh_token));
-          if(cancelled)return;
-          appStorage.setItem(SUPABASE_SESSION_KEY,JSON.stringify(refreshed));
-          setAuthSession(refreshed);
-          response=await apiFetch('/api/auth/session',{method:'POST',signal:controller.signal});
-        }
-        if(!response.ok)throw new Error(response.status===401?"Oturum yenileme bekleniyor.":"Oturum sunucusuna ulaşılamadı.");
-        if(!cancelled){setServerSessionReady(true);setServerSessionError("")}
-      }catch(error){
-        if(!cancelled){
-          setServerSessionError(error instanceof Error&&error.message.startsWith("Oturum")?error.message:"Bağlantı zaman aşımına uğradı.");
-          retryTimer=window.setTimeout(()=>{if(!cancelled)setServerSessionRetry(value=>value+1)},20000);
-        }
-      }finally{window.clearTimeout(timeout)}
-    };
-    void establishServerSession();
-    return()=>{cancelled=true;if(retryTimer!==undefined)window.clearTimeout(retryTimer)};
-  },[authSession?.access_token,authSession?.refresh_token,serverSessionRetry]);
   const [authBusy,setAuthBusy]=useState(false);
   const [authError,setAuthError]=useState("");
   const [authNotice,setAuthNotice]=useState("");
@@ -557,6 +661,63 @@ export default function Home() {
   const [selectedLiveEvent,setSelectedLiveEvent]=useState<ManagedEvent|null>(null);
   const [liveEventNotice,setLiveEventNotice]=useState("");
   const [roleMenuOpen,setRoleMenuOpen]=useState(false);
+  const clearExpiredSession=useCallback((message:string)=>{
+    try{
+      appStorage.removeItem(SUPABASE_SESSION_KEY);
+      appStorage.removeItem("patikayolcusu-account-type");
+      appStorage.removeItem("patikayolcusu-active-view");
+    }catch{}
+    setAuthSession(null);
+    setServerSessionReady(false);
+    setServerSessionError("");
+    setVerificationSession(null);
+    setRecoverySession(null);
+    setRole(null);
+    setAccountType(null);
+    setRoleMenuOpen(false);
+    setAuthNotice("");
+    setAuthError(message);
+  },[]);
+  useEffect(()=>{
+    if(!authSession?.access_token){setServerSessionReady(false);setServerSessionError("");return}
+    let cancelled=false;let retryTimer:number|undefined;
+    setServerSessionReady(false);setServerSessionError("");
+    const establishServerSession=async()=>{
+      const controller=new AbortController();
+      const timeout=window.setTimeout(()=>controller.abort(),10000);
+      try{
+        const response=await apiFetch('/api/auth/session',{method:'POST',signal:controller.signal});
+        if(response.status===401&&authSession.refresh_token){
+          let refreshed:SupabaseSession;
+          try{
+            refreshed=mergeRefreshedSession(authSession,await supabaseRefreshSession(authSession.refresh_token));
+          }catch(error){
+            if(isInvalidSessionError(error)){if(!cancelled)clearExpiredSession("Oturumunuzun süresi doldu. Lütfen yeniden giriş yapın.");return}
+            throw error;
+          }
+          if(cancelled)return;
+          appStorage.setItem(SUPABASE_SESSION_KEY,JSON.stringify(refreshed));
+          setAuthSession(refreshed);
+          return;
+        }
+        if(response.status===401||response.status===403){
+          if(cancelled)return;
+          const payload=await response.json().catch(()=>({})) as {error?:string};
+          clearExpiredSession(response.status===403&&payload.error?payload.error:"Oturumunuzun süresi doldu. Lütfen yeniden giriş yapın.");
+          return;
+        }
+        if(!response.ok)throw new Error("Oturum sunucusuna ulaşılamadı.");
+        if(!cancelled){setServerSessionReady(true);setServerSessionError("")}
+      }catch(error){
+        if(!cancelled){
+          setServerSessionError(error instanceof Error&&error.message.startsWith("Oturum")?error.message:"Bağlantı zaman aşımına uğradı.");
+          retryTimer=window.setTimeout(()=>{if(!cancelled)setServerSessionRetry(value=>value+1)},20000);
+        }
+      }finally{window.clearTimeout(timeout)}
+    };
+    void establishServerSession();
+    return()=>{cancelled=true;if(retryTimer!==undefined)window.clearTimeout(retryTimer)};
+  },[authSession,serverSessionRetry,clearExpiredSession]);
   const syncOnboardingData=async(session:SupabaseSession,selected:Role)=>{
     const metadata=session.user?.user_metadata||{};
     const fullName=String(metadata.full_name||"").trim();
@@ -581,15 +742,17 @@ export default function Home() {
       if(response.ok)window.dispatchEvent(new Event("patikayolcusu-club-profile-updated"));
     }catch{}
   };
-  const checkPhoneVerification=async(session:SupabaseSession)=>{
+  const checkPhoneVerification=useCallback(async(session:SupabaseSession)=>{
+    const controller=new AbortController();
+    const timer=window.setTimeout(()=>controller.abort(),10000);
     try{
-      const response=await fetch("/api/phone/status",{headers:{authorization:`Bearer ${session.access_token}`},cache:"no-store"});
+      const response=await fetch("/api/phone/status",{headers:{authorization:`Bearer ${session.access_token}`},cache:"no-store",signal:controller.signal});
       if(!response.ok)return {verified:false,phone:null as string|null};
       return await response.json() as {verified:boolean;phone:string|null};
     }catch{
       return {verified:false,phone:null as string|null};
-    }
-  };
+    }finally{window.clearTimeout(timer)}
+  },[ ]);
   const enterVerifiedAccount=async(session:SupabaseSession,notice?:string)=>{
     const selected=await supabaseCompleteOnboarding(session);
     appStorage.setItem(SUPABASE_SESSION_KEY,JSON.stringify(session));
@@ -604,7 +767,7 @@ export default function Home() {
     setAuthNotice(notice||(selected==="club"?"Telefon doğrulandı · Kulübünüz ve ana yönetici hesabınız oluşturuldu.":"Telefon doğrulandı · Katılımcı hesabınız hazır."));
     void requestConnectTrailMobilePermissions();
   };
-  const resolveExistingSession=async(session:SupabaseSession,isActive:()=>boolean)=>{
+  const resolveExistingSession=useCallback(async(session:SupabaseSession,isActive:()=>boolean)=>{
     const approvalStatus=await supabaseLoadApprovalStatus(session).catch(()=>null);
     if(approvalStatus==="rejected"){
       appStorage.removeItem(SUPABASE_SESSION_KEY);
@@ -622,11 +785,11 @@ export default function Home() {
     }
     appStorage.setItem(SUPABASE_SESSION_KEY,JSON.stringify(session));
     if(isActive())setVerificationSession(session);
-  };
+  },[checkPhoneVerification]);
   useEffect(()=>{setRoleMenuOpen(false)},[role,tab]);
 
   useEffect(()=>{
-    if(!authSession||!serverSessionReady){setClubManagementAllowed(false);setClubMembershipChecked(false);return}
+    if(!authSession?.access_token||!serverSessionReady){setClubManagementAllowed(false);setClubMembershipChecked(false);return}
     let cancelled=false;
     setClubMembershipChecked(false);
     apiFetch('/api/clubs',{cache:'no-store'}).then(async response=>{
@@ -681,61 +844,101 @@ export default function Home() {
             if(!active)return;
             appStorage.setItem(SUPABASE_SESSION_KEY,JSON.stringify(refreshed));
             await resolveExistingSession(refreshed,()=>active);
-          }catch{if(active){setAuthSession(session);setAuthError("Oturum yenilenemedi. Bağlantı kurulunca yeniden denenecek.")}}
+          }catch(error){
+            if(!active)return;
+            if(isInvalidSessionError(error))clearExpiredSession("Oturumunuzun süresi doldu. Lütfen yeniden giriş yapın.");
+            else {setAuthSession(session);setAuthError("Oturum kontrolü tamamlanamadı. Bağlantı kurulunca yeniden denenecek.");}
+          }
         }else appStorage.removeItem(SUPABASE_SESSION_KEY);
-      }catch{if(active){try{const saved=JSON.parse(appStorage.getItem(SUPABASE_SESSION_KEY)||"null") as SupabaseSession|null;if(saved?.access_token&&saved.refresh_token)setAuthSession(saved)}catch{}setAuthError("Oturum kontrolü tamamlanamadı. Bağlantı kurulunca yeniden denenecek.")}}
+      }catch(error){
+        if(!active)return;
+        if(isInvalidSessionError(error)){clearExpiredSession("Oturumunuzun süresi doldu. Lütfen yeniden giriş yapın.");return}
+        try{const saved=JSON.parse(appStorage.getItem(SUPABASE_SESSION_KEY)||"null") as SupabaseSession|null;if(saved?.access_token)setAuthSession(saved)}catch{}
+        setAuthError("Oturum kontrolü tamamlanamadı. Bağlantı kurulunca yeniden denenecek.");
+      }
       finally{if(active)setAuthReady(true)}
     };
     void restore();
     return()=>{active=false};
-  },[]);
+  },[resolveExistingSession,checkPhoneVerification,clearExpiredSession]);
 
-  const loginWithPassword=async(email:string,password:string)=>{
-    setAuthBusy(true);setAuthError("");
+  const completeLogin=async(session:SupabaseSession,emailLabel:string)=>{
+    const approvalStatus=await supabaseLoadApprovalStatus(session);
+    if(approvalStatus==="rejected"){
+      void supabaseRevokeSession(session.access_token);
+      throw new Error("Hesabınız yönetici tarafından reddedildi.");
+    }
+    if(approvalStatus!=="approved"){
+      const phoneStatus=await checkPhoneVerification(session);
+      if(!phoneStatus.verified){
+        appStorage.setItem(SUPABASE_SESSION_KEY,JSON.stringify(session));
+        setVerificationSession(session);
+        setAuthNotice("");
+        return;
+      }
+    }
+    await enterVerifiedAccount(session,`Giriş başarılı · ${emailLabel}`);
+  };
+
+  const loginWithPhone=async(phoneInput:string,password:string)=>{
+    setAuthBusy(true);setAuthError("");setAuthNotice("");
     try{
-      const session=await supabaseLoadUser(await supabaseSignInWithPassword(email,password));
-      const approvalStatus=await supabaseLoadApprovalStatus(session);
-      if(approvalStatus==="rejected"){
-        void supabaseRevokeSession(session.access_token);
-        throw new Error("Hesabınız yönetici tarafından reddedildi.");
-      }
-      if(approvalStatus!=="approved"){
-        const phoneStatus=await checkPhoneVerification(session);
-        if(!phoneStatus.verified){
-          appStorage.setItem(SUPABASE_SESSION_KEY,JSON.stringify(session));
-          setVerificationSession(session);
-          setAuthNotice("");
-          return;
-        }
-      }
-      await enterVerifiedAccount(session,`Giriş başarılı · ${session.user?.email||email.trim()}`);
+      const normalizedPhone=normalizeInternationalMobile(phoneInput)||phoneInput.trim();
+      const response=await fetch("/api/auth/phone/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({phone:normalizedPhone,password})});
+      const data=await response.json().catch(()=>({})) as {error?:string;session?:SupabaseSession};
+      if(!response.ok||!data.session?.access_token)throw new Error(data.error||"Telefon numarası veya şifre hatalı.");
+      const session=await supabaseLoadUser(data.session);
+      await completeLogin(session,normalizedPhone);
     }catch(error){setAuthError(error instanceof Error?error.message:"Giriş yapılamadı")}
     finally{setAuthBusy(false)}
   };
 
-  const signUp=async(input:ConnectTrailSignup)=>{
-    setAuthBusy(true);setAuthError("");
+  const sendSignupCode=async(phoneInput:string)=>{
+    setAuthBusy(true);setAuthError("");setAuthNotice("");
     try{
-      const immediateSession=await supabaseSignUp(input,window.location.origin+"/");
-      if(immediateSession?.access_token){
-        const loaded=await supabaseLoadUser(immediateSession);
-        appStorage.setItem(SUPABASE_SESSION_KEY,JSON.stringify(loaded));
-        setVerificationSession(loaded);
-        setAuthNotice("");
-      }else{
-        setAuthNotice("Doğrulama bağlantısı e-posta adresinize gönderildi. Bağlantıya yalnızca bir kez dokunarak hesabınızı etkinleştirin.");
-      }
+      const response=await fetch("/api/auth/phone/register/send",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({phone:phoneInput})});
+      const data=await response.json().catch(()=>({})) as {error?:string;phone?:string};
+      if(!response.ok)throw new Error(data.error||"Doğrulama kodu gönderilemedi.");
+      setAuthNotice(`Doğrulama kodu ${data.phone||phoneInput} numarasına gönderildi.`);
+      return true;
+    }catch(error){setAuthError(error instanceof Error?error.message:"Doğrulama kodu gönderilemedi.");return false}
+    finally{setAuthBusy(false)}
+  };
+
+  const signUp=async(input:PhoneSignupInput,code:string)=>{
+    setAuthBusy(true);setAuthError("");setAuthNotice("");
+    try{
+      const response=await fetch("/api/auth/phone/register",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({...input,code})});
+      const data=await response.json().catch(()=>({})) as {error?:string;session?:SupabaseSession};
+      if(!response.ok||!data.session?.access_token)throw new Error(data.error||"Hesap oluşturulamadı");
+      const loaded=await supabaseLoadUser(data.session);
+      await enterVerifiedAccount(loaded);
     }
     catch(error){setAuthError(error instanceof Error?error.message:"Hesap oluşturulamadı")}
     finally{setAuthBusy(false)}
   };
 
-  const requestPasswordReset=async(email:string)=>{
-    setAuthBusy(true);setAuthError("");
+  const sendPhoneLoginCode=async(phone:string)=>{
+    setAuthBusy(true);setAuthError("");setAuthNotice("");
     try{
-      await supabaseRequestPasswordReset(email,`${window.location.origin}/`);
-      setAuthNotice("Şifre yenileme bağlantısı e-posta adresinize gönderildi.");
-    }catch(error){setAuthError(error instanceof Error?error.message:"Şifre yenileme e-postası gönderilemedi")}
+      const response=await fetch("/api/auth/phone-login/send",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({phone})});
+      const data=await response.json().catch(()=>({})) as {error?:string;phone?:string};
+      if(!response.ok)throw new Error(data.error||"Doğrulama kodu gönderilemedi.");
+      setAuthNotice(`Doğrulama kodu ${data.phone||phone} numarasına gönderildi.`);
+      return true;
+    }catch(error){setAuthError(error instanceof Error?error.message:"Doğrulama kodu gönderilemedi.");return false}
+    finally{setAuthBusy(false)}
+  };
+
+  const loginWithPhoneCode=async(phone:string,code:string)=>{
+    setAuthBusy(true);setAuthError("");setAuthNotice("");
+    try{
+      const response=await fetch("/api/auth/phone-login/verify",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({phone,code})});
+      const data=await response.json().catch(()=>({})) as {error?:string;session?:SupabaseSession};
+      if(!response.ok||!data.session?.access_token)throw new Error(data.error||"Kod doğrulanamadı.");
+      const session=await supabaseLoadUser(data.session);
+      await completeLogin(session,session.user?.email||phone);
+    }catch(error){setAuthError(error instanceof Error?error.message:"Giriş yapılamadı")}
     finally{setAuthBusy(false)}
   };
 
@@ -788,8 +991,10 @@ export default function Home() {
         appStorage.setItem(SUPABASE_SESSION_KEY,JSON.stringify(refreshed));
         setAuthSession(refreshed);
         setAuthError("");
-      }catch{
-        if(!stopped){setAuthError("Oturum bağlantısı yenileniyor. Yürüyüş kaydı cihazda devam ediyor.");timer=window.setTimeout(()=>void refresh(),15000)}
+      }catch(error){
+        if(stopped)return;
+        if(isInvalidSessionError(error)){stopped=true;clearExpiredSession("Oturumunuzun süresi doldu. Lütfen yeniden giriş yapın.");return}
+        setAuthError("Oturum bağlantısı yenileniyor. Yürüyüş kaydı cihazda devam ediyor.");timer=window.setTimeout(()=>void refresh(),15000);
       }finally{refreshing=false}
     };
     const refreshIn=authSession.expires_at?Math.max(5000,authSession.expires_at*1000-Date.now()-60000):5000;
@@ -797,7 +1002,7 @@ export default function Home() {
     const onVisible=()=>{if(document.visibilityState==="visible"&&(!authSession.expires_at||Date.now()>=authSession.expires_at*1000-60000)){if(timer)window.clearTimeout(timer);void refresh()}};
     document.addEventListener("visibilitychange",onVisible);
     return()=>{stopped=true;if(timer)window.clearTimeout(timer);document.removeEventListener("visibilitychange",onVisible)};
-  },[authSession]);
+  },[authSession,clearExpiredSession]);
 
   useEffect(() => {
     try {
@@ -820,20 +1025,20 @@ export default function Home() {
   useEffect(()=>{
     if(!authReady||!accountReady||!authSession)return;
     try{if(tab==="live")appStorage.setItem(LIVE_SCREEN_OPEN_KEY,"true");else appStorage.removeItem(LIVE_SCREEN_OPEN_KEY)}catch{}
-  },[tab,authReady,accountReady,authSession?.user?.id]);
+  },[tab,authReady,accountReady,authSession]);
 
   useEffect(()=>{const refreshActiveWalk=()=>{try{const activeId=Number(appStorage.getItem("patikayolcusu-active-event-id"));const isActive=appStorage.getItem("patikayolcusu-walk-active")==="true";const events:ManagedEvent[]=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]");setWalkActive(Boolean(isActive&&events.some(event=>event.id===activeId&&event.published&&!event.cancelledAt&&!event.completedAt&&!eventDateHasPassed(event.rawDate))))}catch{setWalkActive(false)}};refreshActiveWalk();window.addEventListener("patikayolcusu-walk-state-updated",refreshActiveWalk);window.addEventListener("storage",refreshActiveWalk);return()=>{window.removeEventListener("patikayolcusu-walk-state-updated",refreshActiveWalk);window.removeEventListener("storage",refreshActiveWalk)}},[]);
 
   const changeLanguage=(next:Language)=>{setLanguage(next);try{appStorage.setItem("patikayolcusu-language",next)}catch{/* Dil seçimi bu oturumda korunur. */}};
 
-  const refreshUnread = () => {
+  const refreshUnread = useCallback(() => {
     try {
       const announcements: Announcement[] = JSON.parse(appStorage.getItem("patikayolcusu-announcements") || "[]");
       const readIds: Array<string | number> = JSON.parse(appStorage.getItem("patikayolcusu-read-announcements") || "[]");
       const invitations: ClubInvitation[] = JSON.parse(appStorage.getItem("patikayolcusu-club-invitations") || "[]");
       setUnreadCount(announcements.filter(item => (!item.recipientName || item.recipientName === currentParticipant) && !readIds.includes(item.id)).length + invitations.filter(item=>item.status==="pending").length);
     } catch { setUnreadCount(0); }
-  };
+  }, [currentParticipant]);
 
   useEffect(() => {
     refreshUnread();
@@ -842,7 +1047,158 @@ export default function Home() {
     window.addEventListener("patikayolcusu-invitations-updated", refresh);
     window.addEventListener("storage", refresh);
     return () => { window.removeEventListener("patikayolcusu-announcements-updated", refresh); window.removeEventListener("patikayolcusu-invitations-updated", refresh); window.removeEventListener("storage", refresh); };
-  }, [role]);
+  }, [role, refreshUnread]);
+
+  useEffect(() => {
+    if (!authSession?.access_token) return;
+    let active = true;
+    const syncNotifications = async () => {
+      try {
+        const response = await apiFetch("/api/club-data", { cache: "no-store" });
+        if (!response.ok) return;
+        const data = await response.json() as { announcements?: Announcement[]; reviews?: ClubReview[]; myReviewedEvents?: string[]; adminNotifications?: Array<{ id?: string | number; kind?: string; name?: string; message?: string; clubs?: string[]; updatedAt?: string }> };
+        if (!active) return;
+        if (Array.isArray(data.announcements)) {
+          let local: Announcement[] = [];
+          try { local = JSON.parse(appStorage.getItem("patikayolcusu-announcements") || "[]"); } catch {}
+          const merged = mergeAnnouncements(Array.isArray(local) ? local : [], data.announcements);
+          if (JSON.stringify(merged) !== JSON.stringify(local)) {
+            appStorage.setItem("patikayolcusu-announcements", JSON.stringify(merged));
+            window.dispatchEvent(new Event("patikayolcusu-announcements-updated"));
+          }
+        }
+        if (Array.isArray(data.adminNotifications) && data.adminNotifications.length) {
+          type AdminNotice = { id?: string | number; kind?: string; name?: string; message?: string; clubs?: string[]; updatedAt?: string };
+          let localNotices: AdminNotice[] = [];
+          try { const parsed = JSON.parse(appStorage.getItem("patikayolcusu-club-admin-notifications") || "[]"); if (Array.isArray(parsed)) localNotices = parsed.filter((item): item is AdminNotice => Boolean(item) && typeof item === "object"); } catch {}
+          const noticeMap = new Map<string, AdminNotice>();
+          [...data.adminNotifications, ...localNotices].forEach(item => { if (item && typeof item === "object") noticeMap.set(String(item.id ?? JSON.stringify(item)), item); });
+          const mergedNotices = [...noticeMap.values()].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+          if (JSON.stringify(mergedNotices) !== JSON.stringify(localNotices)) {
+            appStorage.setItem("patikayolcusu-club-admin-notifications", JSON.stringify(mergedNotices));
+            window.dispatchEvent(new Event("patikayolcusu-club-admin-notifications-updated"));
+          }
+        }
+        if (Array.isArray(data.reviews) || Array.isArray(data.myReviewedEvents)) {
+          let localReviews: ClubReview[] = [];
+          try { localReviews = JSON.parse(appStorage.getItem("patikayolcusu-club-reviews") || "[]"); } catch {}
+          if (!Array.isArray(localReviews)) localReviews = [];
+          const { migrated, cleanedLocal } = await migrateLocalClubReviews(localReviews, Array.isArray(data.myReviewedEvents) ? data.myReviewedEvents : []);
+          if (!active) return;
+          const serverEventSet = new Set(Array.isArray(data.myReviewedEvents) ? data.myReviewedEvents : []);
+          const pendingLocalReviews = cleanedLocal.filter(item => item && typeof item.event === "string" && appStorage.getItem(`patikayolcusu-reviewed:${item.event}`) === "1" && !serverEventSet.has(item.event));
+          const mergedReviews = mergeClubReviews([...migrated, ...pendingLocalReviews], Array.isArray(data.reviews) ? data.reviews : []);
+          if (migrated.length || JSON.stringify(mergedReviews) !== JSON.stringify(localReviews)) {
+            appStorage.setItem("patikayolcusu-club-reviews", JSON.stringify(mergedReviews));
+            window.dispatchEvent(new Event("patikayolcusu-reviews-updated"));
+          }
+        }
+      } catch { /* Bildirimler bağlantı gelince yeniden eşitlenir. */ }
+    };
+    void syncNotifications();
+    const onVisible = () => { if (document.visibilityState === "visible") void syncNotifications(); };
+    window.addEventListener("focus", syncNotifications);
+    document.addEventListener("visibilitychange", onVisible);
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void syncNotifications(); }, 30_000);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", syncNotifications);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(timer);
+    };
+  }, [authSession?.access_token]);
+
+  useEffect(() => {
+    if (!authSession?.access_token) return;
+    let active = true;
+    const syncRoutePhotos = async () => {
+      try {
+        const localPhotos = readRoutePhotoCache();
+        const uploaded: RoutePhoto[] = [];
+        const replacedIds = new Set<string>();
+        for (const photo of localPhotos) {
+          if (typeof photo.dataUrl !== "string" || !photo.dataUrl.startsWith("data:")) continue;
+          const result = await uploadRoutePhotoToServer(photo);
+          if (result) { uploaded.push(result); replacedIds.add(photo.id); }
+        }
+        const response = await apiFetch("/api/route-photos", { cache: "no-store" });
+        let remotePhotos: RoutePhoto[] = [];
+        let remoteLoaded = false;
+        if (response.ok) {
+          const data = await response.json() as { photos?: RoutePhoto[] };
+          if (Array.isArray(data.photos)) { remotePhotos = data.photos.filter((item): item is RoutePhoto => Boolean(item) && typeof item === "object" && typeof item.id === "string"); remoteLoaded = true; }
+        }
+        if (!active) return;
+        const latest = readRoutePhotoCache();
+        const pendingLocal = latest.filter(item => !replacedIds.has(item.id) && typeof item.dataUrl === "string" && item.dataUrl.startsWith("data:"));
+        let merged: RoutePhoto[];
+        if (remoteLoaded) {
+          const synced = new Map<string, RoutePhoto>();
+          [...remotePhotos, ...uploaded].forEach(photo => { if (photo && typeof photo.id === "string") synced.set(photo.id, photo); });
+          pendingLocal.forEach(photo => synced.set(photo.id, photo));
+          merged = [...synced.values()];
+        } else {
+          merged = mergeRoutePhotoLists(latest.filter(item => !replacedIds.has(item.id)), uploaded);
+        }
+        if (JSON.stringify(merged) !== JSON.stringify(latest)) writeRoutePhotoCache(merged);
+      } catch {/* Rota fotoğrafları bağlantı gelince eşitlenir. */}
+    };
+    void syncRoutePhotos();
+    const refresh = () => { if (document.visibilityState === "visible") void syncRoutePhotos(); };
+    window.addEventListener("focus", refresh);
+    const timer = window.setInterval(refresh, 30_000);
+    return () => { active = false; window.removeEventListener("focus", refresh); window.clearInterval(timer); };
+  }, [authSession?.access_token]);
+
+  useEffect(() => {
+    if (!authSession?.access_token) return;
+    let active = true;
+    const syncPreferences = async () => {
+      try {
+        const response = await apiFetch("/api/user-preferences", { cache: "no-store" });
+        if (!response.ok) return;
+        const data = await response.json() as { preferences?: CentralUserPreferences };
+        if (!active) return;
+        const remote = data.preferences || {};
+        const keys: Array<keyof CentralUserPreferences> = ["participantAlerts", "consents", "readAnnouncements", "dismissedHistoryRoutes"];
+        const patch: CentralUserPreferences = {};
+        const pendingKeys = new Set(readPendingPreferenceKeys());
+        let localChanged = false;
+        for (const key of keys) {
+          const local = readUserPreference(key);
+          if (pendingKeys.has(key) && local !== undefined) {
+            (patch as Record<string, unknown>)[key] = local;
+            continue;
+          }
+          let value = remote[key];
+          if (value === undefined) {
+            if (local !== undefined) (patch as Record<string, unknown>)[key] = local;
+            continue;
+          }
+          if ((key === "readAnnouncements" || key === "dismissedHistoryRoutes") && Array.isArray(local) && Array.isArray(value)) {
+            const merged = [...new Set([...(local as Array<string | number>), ...(value as Array<string | number>)])];
+            if (merged.length !== value.length) (patch as Record<string, unknown>)[key] = merged;
+            value = merged as never;
+          }
+          if (JSON.stringify(local) !== JSON.stringify(value)) {
+            try { appStorage.setItem(USER_PREF_STORAGE[key], JSON.stringify(value)); } catch {/* Yerel önbellek yazılamadı. */}
+            localChanged = true;
+          }
+        }
+        if (Object.keys(patch).length) await pushUserPreferences(patch);
+        if (!active) return;
+        if (localChanged) {
+          window.dispatchEvent(new Event("connecttrail-user-preferences-updated"));
+          window.dispatchEvent(new Event("patikayolcusu-announcements-updated"));
+        }
+      } catch {/* Tercihler bağlantı gelince yeniden eşitlenir. */}
+    };
+    void syncPreferences();
+    const refresh = () => { if (document.visibilityState === "visible") void syncPreferences(); };
+    window.addEventListener("focus", refresh);
+    const timer = window.setInterval(refresh, 30_000);
+    return () => { active = false; window.removeEventListener("focus", refresh); window.clearInterval(timer); };
+  }, [authSession?.access_token]);
 
   const notify = (message: string) => {
     setToast(language === "en" ? translateUiMessage(message) : message);
@@ -926,6 +1282,8 @@ export default function Home() {
       }).catch(error=>setLiveEventNotice(`${error instanceof Error?error.message:"Etkinlik yenilenemedi"} · Tekrar deneyin`));
     }
   };
+  const openEventLiveMapRef=useRef(openEventLiveMap);
+  openEventLiveMapRef.current=openEventLiveMap;
 
   useEffect(()=>{
     if(role!=="participant"||!accountReady||!serverSessionReady||tab==="live")return;
@@ -951,7 +1309,7 @@ export default function Home() {
         const merged={...activeEvent,responses:[{name:currentParticipant,status:own?.status||"joining",approved:Boolean(own?.approved)}]};
         appStorage.setItem("patikayolcusu-events",JSON.stringify([merged,...local.filter(event=>event.id!==merged.id)]));
         window.dispatchEvent(new Event("patikayolcusu-events-updated"));
-        openEventLiveMap(activeEvent.id);
+        openEventLiveMapRef.current(activeEvent.id);
       }catch{/* Bağlantı yeniden kurulunca sonraki kontrolde etkinlik aranır. */}
       finally{checking=false}
     };
@@ -961,7 +1319,7 @@ export default function Home() {
     document.addEventListener("visibilitychange",onVisible);
     window.addEventListener("pageshow",onVisible);
     return()=>{stopped=true;window.clearInterval(timer);document.removeEventListener("visibilitychange",onVisible);window.removeEventListener("pageshow",onVisible)};
-  },[role,accountReady,serverSessionReady,tab,currentParticipant]);
+  },[role,accountReady,serverSessionReady,tab,currentParticipant,authSession?.user?.id]);
 
   useEffect(()=>{
     if(!accountReady||tab!=="live"||!role)return;
@@ -969,7 +1327,7 @@ export default function Home() {
     if(!(cameraReturnAt>0&&Date.now()-cameraReturnAt<15*60*1000))return;
     const eventId=Number(appStorage.getItem("patikayolcusu-selected-live-event-id"));
     if(Number.isSafeInteger(eventId)&&eventId!==0){
-      try{const events:ManagedEvent[]=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]");if(!events.some(event=>event.id===eventId))openEventLiveMap(eventId)}catch{openEventLiveMap(eventId)}
+      try{const events:ManagedEvent[]=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]");if(!events.some(event=>event.id===eventId))openEventLiveMapRef.current(eventId)}catch{openEventLiveMapRef.current(eventId)}
     }
     appStorage.removeItem("patikayolcusu-live-camera-return-at");
   },[accountReady,role,tab]);
@@ -1018,29 +1376,6 @@ export default function Home() {
       setWalkActive(true);
       notify(`${event.name} kişisel yürüyüşü başladı`);
     } catch { notify("Yürüyüş başlatılamadı · Lütfen tekrar deneyin"); }
-  };
-
-  const openFreshSoloWalk = () => {
-    try {
-      const now=new Date();
-      const eventId=-Date.now();
-      const routeEvent:ManagedEvent={id:eventId,name:"Yeni yürüyüş",date:new Intl.DateTimeFormat("tr-TR",{dateStyle:"long"}).format(now),rawDate:`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`,time:`${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`,point:"Kişisel rota",capacity:"1",route:"",routePoints:[],routeDistanceKm:0,routeType:"Tek yön",durationMinutes:0,leadGuide:currentParticipant,sweepGuide:"",published:true,responses:[]};
-      const events:ManagedEvent[]=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]");
-      appStorage.setItem("patikayolcusu-events",JSON.stringify([routeEvent,...events.filter(event=>event.id!==eventId)]));
-      appStorage.setItem("patikayolcusu-selected-live-event-id",String(eventId));
-      appStorage.setItem("connecttrail-solo-walk","true");
-      appStorage.removeItem("patikayolcusu-active-event-id");
-      appStorage.removeItem("patikayolcusu-walk-active");
-      appStorage.removeItem("patikayolcusu-route-started-at");
-      appStorage.removeItem(liveWalkStatsKey);
-      setSelectedLiveEvent(routeEvent);
-      setGuideAssignment(null);
-      setWalkActive(false);
-      setLiveEventNotice("");
-      setTab("live");
-      window.dispatchEvent(new Event("patikayolcusu-walk-state-updated"));
-      window.dispatchEvent(new Event("patikayolcusu-events-updated"));
-    } catch { notify("Canlı harita açılamadı · Lütfen tekrar deneyin"); }
   };
 
   const completeActiveEvent = (capturedStats=endStats):WalkReportData|null => {
@@ -1133,7 +1468,7 @@ export default function Home() {
   if (!authReady || !accountReady) return <main className="startup-screen" role="status"><h1>ConnectTrail</h1><p>Oturum kontrol ediliyor…</p></main>;
   if (recoverySession) return <><PageLanguage language={language}/><LanguageControl language={language} onChange={changeLanguage}/><RecoveryPasswordScreen onUpdate={updateRecoveredPassword} onClearError={()=>setAuthError("")} busy={authBusy} error={authError}/></>;
   if (verificationSession) return <><PageLanguage language={language}/><LanguageControl language={language} onChange={changeLanguage}/><PhoneVerificationScreen session={verificationSession} onVerified={async session=>{await enterVerifiedAccount(session)}} onCancel={()=>{const session=verificationSession;void supabaseRevokeSession(session.access_token);appStorage.removeItem(SUPABASE_SESSION_KEY);setVerificationSession(null);setAuthError("");setAuthNotice("")}}/></>;
-  if (!authSession) return <><PageLanguage language={language}/><LanguageControl language={language} onChange={changeLanguage}/><LoginScreen onLogin={loginWithPassword} onSignup={signUp} onReset={requestPasswordReset} onClearError={()=>setAuthError("")} busy={authBusy} error={authError} notice={authNotice}/></>;
+  if (!authSession) return <><PageLanguage language={language}/><LanguageControl language={language} onChange={changeLanguage}/><LoginScreen onLogin={loginWithPhone} onSignup={signUp} onSendSignupCode={sendSignupCode} onSendPhoneLogin={sendPhoneLoginCode} onVerifyPhoneLogin={loginWithPhoneCode} onClearError={()=>setAuthError("")} busy={authBusy} error={authError} notice={authNotice}/></>;
   if (!serverSessionReady) return <main className="startup-screen" role="status"><h1>ConnectTrail</h1><p>Oturum kontrol ediliyor…</p></main>;
   if (role==="club"&&!clubMembershipChecked) return <main className="startup-screen" role="status"><h1>ConnectTrail</h1><p>Kulüp yetkisi doğrulanıyor…</p></main>;
   if (!role) return <><PageLanguage language={language}/><LanguageControl language={language} onChange={changeLanguage}/><RoleWelcome onChoose={chooseAccount} authNotice={authNotice}/></>;
@@ -1180,56 +1515,89 @@ export default function Home() {
     </main></>);
 }
 
-function LoginScreen({onLogin,onSignup,onReset,onClearError,busy,error,notice}:{onLogin:(email:string,password:string)=>Promise<void>;onSignup:(input:ConnectTrailSignup)=>Promise<void>;onReset:(email:string)=>Promise<void>;onClearError:()=>void;busy:boolean;error:string;notice:string}){
-  const [email,setEmail]=useState("");
+function LoginScreen({onLogin,onSignup,onSendSignupCode,onSendPhoneLogin,onVerifyPhoneLogin,onClearError,busy,error,notice}:{onLogin:(email:string,password:string)=>Promise<void>;onSignup:(input:PhoneSignupInput,code:string)=>Promise<void>;onSendSignupCode:(phone:string)=>Promise<boolean>;onSendPhoneLogin:(phone:string)=>Promise<boolean>;onVerifyPhoneLogin:(phone:string,code:string)=>Promise<void>;onClearError:()=>void;busy:boolean;error:string;notice:string}){
   const [password,setPassword]=useState("");
   const [mode,setMode]=useState<"login"|"forgot"|"signup">("login");
   const [fullName,setFullName]=useState("");const [accountType,setAccountType]=useState<"participant"|"club">("participant");const [clubName,setClubName]=useState("");const [repeat,setRepeat]=useState("");
-  const forgot=mode==="forgot";const signup=mode==="signup";
-  const validSignup=fullName.trim().length>=2&&email.trim()&&password.length>=8&&password===repeat&&(!signup||accountType!=="club"||clubName.trim().length>=2);
-  const submit=(event:React.FormEvent)=>{event.preventDefault();if(forgot&&email.trim())void onReset(email);else if(signup&&validSignup)void onSignup({fullName,email,password,accountType,clubName});else if(!signup&&email.trim()&&password)void onLogin(email,password)};
+  const [phone,setPhone]=useState("");const [phoneCountry,setPhoneCountry]=useState("TR");const [phoneCode,setPhoneCode]=useState("");const [phoneStep,setPhoneStep]=useState<"phone"|"code">("phone");
+  const [signupCode,setSignupCode]=useState("");const [signupStep,setSignupStep]=useState<"form"|"code">("form");
+  const forgot=mode==="forgot";const signup=mode==="signup";const signupCodeStep=signup&&signupStep==="code";
+  const normalizedPhone=composeAuthPhone(phoneCountry,phone);
+  const validSignup=fullName.trim().length>=2&&Boolean(normalizedPhone)&&password.length>=8&&password===repeat&&(!signup||accountType!=="club"||clubName.trim().length>=2);
+  const changeMode=(next:"login"|"forgot"|"signup")=>{setMode(next);setPhoneStep("phone");setPhoneCode("");setSignupStep("form");setSignupCode("");onClearError()};
+  const submit=(event:React.FormEvent)=>{
+    event.preventDefault();
+    if(forgot){
+      if(phoneStep==="phone"){if(normalizedPhone)void onSendPhoneLogin(normalizedPhone).then(sent=>{if(sent){setPhoneStep("code");setPhoneCode("")}})}
+      else if(phoneCode.length===6)void onVerifyPhoneLogin(normalizedPhone||phone.trim(),phoneCode);
+      return;
+    }
+    if(signup){
+      if(signupStep==="form"){if(validSignup)void onSendSignupCode(normalizedPhone||phone.trim()).then(sent=>{if(sent){setSignupStep("code");setSignupCode("")}})}
+      else if(signupCode.length===6)void onSignup({fullName,password,phone:normalizedPhone||phone.trim(),accountType,clubName},signupCode);
+      return;
+    }
+    if(normalizedPhone&&password)void onLogin(normalizedPhone,password);
+  };
+  const submitDisabled=busy||(forgot?(phoneStep==="phone"?!normalizedPhone:phoneCode.length!==6):signupCodeStep?signupCode.length!==6:!normalizedPhone||(signup?!validSignup:!password));
+  const phoneField=<div className="auth-phone-field"><span>Telefon numarası</span><div className="auth-phone-row"><select aria-label="Ülke kodu" value={phoneCountry} onChange={event=>{setPhoneCountry(event.target.value);if(error)onClearError()}}>{PHONE_COUNTRY_OPTIONS.map(country=><option key={country.isoCode} value={country.isoCode}>{country.label}</option>)}</select><input type="tel" inputMode="tel" autoComplete="tel-national" aria-label="Telefon numarası" value={phone} onChange={event=>{setPhone(event.target.value);if(error)onClearError()}} placeholder={phoneCountry==="TR"?"5XX XXX XX XX":"Numara"} required/></div></div>;
   return <main className="welcome auth-welcome">
     <div className="sun"/><div className="mountain m1"/><div className="mountain m2"/>
     <section className="welcome-card auth-card">
       <div className="logo-large connecttrail-wordmark"><img src="/brand/patikayolcusu-app-icon.png" alt="" aria-hidden="true"/><strong>CONNECT<em>TRAIL</em></strong></div>
       <p className="eyebrow">GÜVENLİ GİRİŞ</p>
-      <h2>{forgot?"Şifrenizi yenileyin":signup?"Yeni hesap oluşturun":"Hesabınıza giriş yapın"}</h2>
-      <p className="muted">{forgot?"Kayıtlı e-posta adresinizi yazın. Yeni şifre belirleme bağlantısını göndereceğiz.":signup?"Hesabınızı oluşturun; ardından telefon numaranıza gönderilen SMS koduyla doğrulayın.":"Supabase hesabınızda kayıtlı e-posta adresi ve şifrenizi kullanın."}</p>
+      <h2>{forgot?(phoneStep==="phone"?"Telefonla giriş yapın":"SMS kodunu girin"):signupCodeStep?"SMS kodunu girin":signup?"Yeni hesap oluşturun":"Hesabınıza giriş yapın"}</h2>
+      <p className="muted">{
+        forgot
+          ?(phoneStep==="phone"?"Şifrenizi unuttuysanız kayıtlı telefon numaranıza Netgsm ile 6 haneli giriş kodu gönderelim.":"Telefonunuza gönderilen 6 haneli kodu girin. Kod 5 dakika geçerlidir.")
+          :signupCodeStep?"Telefonunuza gönderilen 6 haneli kodu girin. Hesabınız kod doğrulandıktan sonra oluşturulur; kod 5 dakika geçerlidir."
+          :signup?"Bilgilerinizi doldurun; telefon numaranıza gönderilecek 6 haneli kodu doğruladıktan sonra hesabınız oluşturulur."
+          :"Kayıtlı telefon numaranız ve şifrenizle giriş yapın."
+      }</p>
       <form className="auth-form" onSubmit={submit}>
-        {signup&&<><label>Ad Soyad<input autoComplete="name" value={fullName} onChange={event=>setFullName(event.target.value)} placeholder="Adınız Soyadınız" required/></label><fieldset className="auth-role-choice"><legend>Hesap türü</legend><label><input type="radio" checked={accountType==="participant"} onChange={()=>setAccountType("participant")}/> Katılımcı</label><label><input type="radio" checked={accountType==="club"} onChange={()=>setAccountType("club")}/> Kulüp yöneticisi</label></fieldset>{accountType==="club"&&<label>Kulüp adı<input value={clubName} onChange={event=>setClubName(event.target.value)} placeholder="Kulübünüzün adı" required/></label>}</>}
-        <label>E-posta<input type="email" autoComplete="email" value={email} onChange={event=>{setEmail(event.target.value);if(error)onClearError()}} placeholder="ornek@email.com" required/></label>
-        {!forgot&&<label>Şifre<input type="password" autoComplete="current-password" value={password} onChange={event=>{setPassword(event.target.value);if(error)onClearError()}} placeholder="Şifreniz" required/></label>}
-        {signup&&<label>Şifre tekrar<input type="password" autoComplete="new-password" value={repeat} onChange={event=>setRepeat(event.target.value)} placeholder="Şifrenizi tekrar yazın" required/></label>}
+        {signup&&!signupCodeStep&&<><label>Ad Soyad<input autoComplete="name" value={fullName} onChange={event=>setFullName(event.target.value)} placeholder="Adınız Soyadınız" required/></label><fieldset className="auth-role-choice"><legend>Hesap türü</legend><label><input type="radio" checked={accountType==="participant"} onChange={()=>setAccountType("participant")}/> Katılımcı</label><label><input type="radio" checked={accountType==="club"} onChange={()=>setAccountType("club")}/> Kulüp yöneticisi</label></fieldset>{accountType==="club"&&<label>Kulüp adı<input value={clubName} onChange={event=>setClubName(event.target.value)} placeholder="Kulübünüzün adı" required/></label>}</>}
+        {!forgot&&!signupCodeStep&&phoneField}
+        {forgot&&(phoneStep==="phone"
+          ?phoneField
+          :<label>SMS kodu<input type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={phoneCode} onChange={event=>{setPhoneCode(event.target.value.replace(/\D/g,"").slice(0,6));if(error)onClearError()}} placeholder="123456" required/></label>)}
+        {signupCodeStep&&<label>SMS kodu<input type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={signupCode} onChange={event=>{setSignupCode(event.target.value.replace(/\D/g,"").slice(0,6));if(error)onClearError()}} placeholder="123456" required/></label>}
+        {!forgot&&!signupCodeStep&&<label>Şifre<input type="password" autoComplete={signup?"new-password":"current-password"} value={password} onChange={event=>{setPassword(event.target.value);if(error)onClearError()}} placeholder="Şifreniz" required/></label>}
+        {signup&&!signupCodeStep&&<label>Şifre tekrar<input type="password" autoComplete="new-password" value={repeat} onChange={event=>setRepeat(event.target.value)} placeholder="Şifrenizi tekrar yazın" required/></label>}
         {error&&<div className="auth-error" role="alert">{error}</div>}
         {notice&&<div className="auth-success" role="status">✓ {notice}</div>}
-        <button className="primary auth-submit" type="submit" aria-busy={busy} disabled={busy||!email.trim()||(signup?!validSignup:(!forgot&&!password))}>{busy?"Gönderiliyor…":forgot?"Yenileme bağlantısı gönder":signup?"Hesap oluştur":"Giriş yap"}</button>
-        {signup&&<p className="auth-hint">Kayıt sonrası telefon numaranıza 6 haneli doğrulama kodu gönderilir. Kod 5 dakika geçerlidir.</p>}
-        <button className="auth-link" type="button" onClick={()=>{setMode(signup||forgot?"login":"signup");onClearError()}}>{signup||forgot?"Giriş ekranına dön":"Hesap oluştur"}</button>
-        {!signup&&<button className="auth-link" type="button" onClick={()=>{setMode(forgot?"login":"forgot");onClearError()}}>{forgot?"Giriş ekranına dön":"Şifremi unuttum"}</button>}
+        <button className="primary auth-submit" type="submit" aria-busy={busy} disabled={submitDisabled}>{busy?"Gönderiliyor…":forgot?(phoneStep==="phone"?"Doğrulama kodu gönder":"Kodla giriş yap"):signupCodeStep?"Kodu doğrula ve hesabı oluştur":signup?"Doğrulama kodu gönder":"Giriş yap"}</button>
+        {signup&&!signupCodeStep&&<p className="auth-hint">Doğrulama kodu gönderilir; kodu doğruladıktan sonra hesabınız oluşturulur. Kod 5 dakika geçerlidir.</p>}
+        {mode==="login"&&<><button className="auth-link" type="button" onClick={()=>changeMode("signup")}>Hesap oluştur</button><button className="auth-link" type="button" onClick={()=>changeMode("forgot")}>Şifremi unuttum</button></>}
+        {forgot&&phoneStep==="code"&&<button className="auth-link" type="button" onClick={()=>{setPhoneStep("phone");setPhoneCode("");onClearError()}}>Numarayı değiştir / kodu tekrar gönder</button>}
+        {signupCodeStep&&<button className="auth-link" type="button" onClick={()=>{setSignupStep("form");setSignupCode("");onClearError()}}>Numarayı değiştir / kodu tekrar gönder</button>}
+        {(signup||forgot)&&<button className="auth-link" type="button" onClick={()=>changeMode("login")}>Giriş ekranına dön</button>}
       </form>
       <p className="secure">♢ Supabase e-posta + Netgsm SMS doğrulaması · v636</p>
     </section>
   </main>;
 }
 
-function PhoneVerificationScreen({session,onVerified,onCancel}:{session:SupabaseSession;onVerified:(session:SupabaseSession)=>Promise<void>;onCancel:()=>void}){
-  const [phone,setPhone]=useState("+90 ");
+function PhoneVerificationScreen({session,initialPhone,initialStep,initialNotice,initialError,onVerified,onCancel}:{session:SupabaseSession;initialPhone?:string;initialStep?:"phone"|"code";initialNotice?:string;initialError?:string;onVerified:(session:SupabaseSession)=>Promise<void>;onCancel:()=>void}){
+  const [phone,setPhone]=useState(initialPhone||"");
+  const [phoneCountry,setPhoneCountry]=useState("TR");
+  const normalizedPhone=composeAuthPhone(phoneCountry,phone);
   const [code,setCode]=useState("");
-  const [step,setStep]=useState<"phone"|"code">("phone");
+  const [step,setStep]=useState<"phone"|"code">(initialStep||"phone");
   const [busy,setBusy]=useState(false);
-  const [error,setError]=useState("");
-  const [notice,setNotice]=useState("");
+  const [error,setError]=useState(initialError||"");
+  const [notice,setNotice]=useState(initialNotice||"");
   const authorization=()=>`Bearer ${session.access_token}`;
   const sendCode=async(event:React.FormEvent)=>{
     event.preventDefault();
     if(busy)return;
     setBusy(true);setError("");setNotice("");
     try{
-      const response=await fetch("/api/phone/send",{method:"POST",headers:{authorization:authorization(),"content-type":"application/json"},body:JSON.stringify({phone})});
+      if(!normalizedPhone)throw new Error("Telefon numarası geçerli bir ülke kodu ve numara içermelidir.");
+      const response=await fetch("/api/phone/send",{method:"POST",headers:{authorization:authorization(),"content-type":"application/json"},body:JSON.stringify({phone:normalizedPhone})});
       const data=await response.json().catch(()=>({})) as {error?:string;verified?:boolean;phone?:string};
       if(!response.ok)throw new Error(data.error||"Doğrulama kodu gönderilemedi.");
       if(data.verified){await onVerified(session);return}
-      setStep("code");setCode("");setNotice(`Doğrulama kodu ${data.phone||phone} numarasına gönderildi.`);
+      setStep("code");setCode("");setNotice(`Doğrulama kodu ${data.phone||normalizedPhone} numarasına gönderildi.`);
     }catch(caught){setError(caught instanceof Error?caught.message:"Doğrulama kodu gönderilemedi.")}
     finally{setBusy(false)}
   };
@@ -1253,10 +1621,10 @@ function PhoneVerificationScreen({session,onVerified,onCancel}:{session:Supabase
       <h2>{step==="phone"?"Telefon numaranızı doğrulayın":"SMS kodunu girin"}</h2>
       <p className="muted">{step==="phone"?"Kayıt olduğunuz telefon numarasını yazın. Numaraya 6 haneli tek kullanımlık kod gönderilecek.":"Telefonunuza gönderilen 6 haneli kodu girin. Kod 5 dakika geçerlidir."}</p>
       <form className="auth-form" onSubmit={step==="phone"?sendCode:verifyCode}>
-        {step==="phone"?<label>Telefon numarası<input type="tel" inputMode="tel" autoComplete="tel" value={phone} onChange={event=>{setPhone(event.target.value);if(error)setError("")}} placeholder="+90 5XX XXX XX XX" required/></label>:<label>Doğrulama kodu<input type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={event=>{setCode(event.target.value.replace(/\D/g,"").slice(0,6));if(error)setError("")}} placeholder="123456" required/></label>}
+        {step==="phone"?<div className="auth-phone-field"><span>Telefon numarası</span><div className="auth-phone-row"><select aria-label="Ülke kodu" value={phoneCountry} onChange={event=>{setPhoneCountry(event.target.value);if(error)setError("")}}>{PHONE_COUNTRY_OPTIONS.map(country=><option key={country.isoCode} value={country.isoCode}>{country.label}</option>)}</select><input type="tel" inputMode="tel" autoComplete="tel-national" aria-label="Telefon numarası" value={phone} onChange={event=>{setPhone(event.target.value);if(error)setError("")}} placeholder={phoneCountry==="TR"?"5XX XXX XX XX":"Numara"} required/></div></div>:<label>Doğrulama kodu<input type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={event=>{setCode(event.target.value.replace(/\D/g,"").slice(0,6));if(error)setError("")}} placeholder="123456" required/></label>}
         {error&&<div className="auth-error" role="alert">{error}</div>}
         {notice&&<div className="auth-success" role="status">✓ {notice}</div>}
-        <button className="primary auth-submit" type="submit" aria-busy={busy} disabled={busy||(step==="phone"?!phone.trim():code.length!==6)}>{busy?"Gönderiliyor…":step==="phone"?"Doğrulama kodu gönder":"Doğrula ve devam et"}</button>
+        <button className="primary auth-submit" type="submit" aria-busy={busy} disabled={busy||(step==="phone"?!normalizedPhone:code.length!==6)}>{busy?"Gönderiliyor…":step==="phone"?"Doğrulama kodu gönder":"Doğrula ve devam et"}</button>
         {step==="code"&&<button className="auth-link" type="button" onClick={()=>{setStep("phone");setCode("");setError("");setNotice("")}}>Numarayı değiştir / kodu tekrar gönder</button>}
         <button className="auth-link" type="button" onClick={onCancel} disabled={busy}>Vazgeç ve çıkış yap</button>
       </form>
@@ -1304,7 +1672,7 @@ function RoleWelcome({onChoose,authNotice}:{onChoose:(r:Role)=>void;authNotice:s
   </main>;
 }
 
-function ClubHome({ go,notify }: { go: (t: Tab) => void; notify:(message:string)=>void }) {
+function ClubHome({ go }: { go: (t: Tab) => void; notify:(message:string)=>void }) {
   const [pendingMemberCount,setPendingMemberCount]=useState(0);
   const [openEventId,setOpenEventId]=useState<number|null>(null);
   const [localEvents,setLocalEvents]=useState<ManagedEvent[]>([]);
@@ -1327,7 +1695,7 @@ function ClubHome({ go,notify }: { go: (t: Tab) => void; notify:(message:string)
   const localIds=new Set(localEvents.map(event=>event.id));
   const upcomingEvents=sortClubEventsByDate([...localEvents,...sharedEvents.filter(event=>!localIds.has(event.id))].filter(event=>event.published&&!event.cancelledAt&&!event.completedAt&&event.rawDate>=currentLocalDate())).map(event=>{
     const localResponses=Array.isArray(event.responses)?event.responses:[];
-    const remoteResponses=managerResponses.filter(response=>Number(response.eventId)===event.id).map(({eventId,...response})=>response);
+    const remoteResponses=managerResponses.filter(response=>Number(response.eventId)===event.id).map(({eventId,...response})=>{void eventId;return response;});
     return {...event,responses:remoteResponses.length?remoteResponses:localResponses};
   });
   const featuredEvent=upcomingEvents[0];
@@ -1379,7 +1747,7 @@ function Announcements({notify,onBack}:{notify:(s:string)=>void;onBack:()=>void}
   const [confirmOpen,setConfirmOpen]=useState(false);
   const [announcements,setAnnouncements]=useState<Announcement[]>([]);
   const [recipientCount,setRecipientCount]=useState(()=>{try{return JSON.parse(appStorage.getItem("patikayolcusu-guides")||"[]").length}catch{return 0}});
-  useEffect(()=>{let active=true;const load=async()=>{const saved=appStorage.getItem("patikayolcusu-announcements");let local:Announcement[]=[];try{local=JSON.parse(saved||"[]")}catch{};try{const response=await apiFetch("/api/club-data",{cache:"no-store"});if(!response.ok)throw new Error("remote");const data=await response.json() as {announcements?:Announcement[];guides?:Guide[]};if(!active)return;const remote=Array.isArray(data.announcements)?data.announcements:[];if(Array.isArray(data.guides))setRecipientCount(data.guides.length);const other=local.filter(item=>item.kind!=="broadcast"&&(!item.eventId&&!item.recipientName&&(item.kind===undefined||item.kind==="announcement")));const merged=[...remote,...other];setAnnouncements(merged);appStorage.setItem("patikayolcusu-announcements",JSON.stringify(merged))}catch{if(active)setAnnouncements(local.filter(item=>item.kind==="broadcast"||(!item.eventId&&!item.recipientName&&(item.kind===undefined||item.kind==="announcement"))))}};void load();return()=>{active=false}},[]);
+  useEffect(()=>{let active=true;const load=async()=>{const saved=appStorage.getItem("patikayolcusu-announcements");let local:Announcement[]=[];try{local=JSON.parse(saved||"[]")}catch{};try{const response=await apiFetch("/api/club-data",{cache:"no-store"});if(!response.ok)throw new Error("remote");const data=await response.json() as {announcements?:Announcement[];guides?:Guide[]};if(!active)return;const remote=Array.isArray(data.announcements)?data.announcements:[];if(Array.isArray(data.guides))setRecipientCount(data.guides.length);      const merged=mergeAnnouncements(local,remote);if(JSON.stringify(merged)!==JSON.stringify(local))appStorage.setItem("patikayolcusu-announcements",JSON.stringify(merged));setAnnouncements(merged.filter(item=>!item.eventId&&!item.recipientName&&(item.kind===undefined||item.kind==="announcement"||item.kind==="broadcast")))}catch{if(active)setAnnouncements(local.filter(item=>item.kind==="broadcast"||(!item.eventId&&!item.recipientName&&(item.kind===undefined||item.kind==="announcement"))))}};void load();return()=>{active=false}},[]);
   const requestSend=()=>{if(!title.trim()||!message.trim()){notify("Duyuru başlığı ve mesajı yazılmalı");return}setConfirmOpen(true)};
   const sendAnnouncement=async()=>{try{const response=await apiFetch("/api/club-data",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"announcement.create",title:title.trim(),message:message.trim(),recipients:recipientCount})});const result=await response.json() as {announcement?:Announcement;error?:string};if(!response.ok||!result.announcement)throw new Error(result.error||"Duyuru sunucuya kaydedilemedi");const next=result.announcement;const all:Announcement[]=[];try{all.push(...JSON.parse(appStorage.getItem("patikayolcusu-announcements")||"[]"))}catch{};const merged=[next,...all.filter(item=>item.id!==next.id)];setAnnouncements(current=>[next,...current.filter(item=>item.id!==next.id)]);appStorage.setItem("patikayolcusu-announcements",JSON.stringify(merged));window.dispatchEvent(new Event("patikayolcusu-announcements-updated"));setTitle("");setMessage("");setConfirmOpen(false);notify(`Duyuru ${recipientCount} katılımcıya kaydedildi`)}catch(error){notify(error instanceof Error?error.message:"Duyuru gönderilemedi · Bağlantıyı kontrol edin")}};
   const formatDate=(value:string)=>new Intl.DateTimeFormat("tr-TR",{dateStyle:"medium",timeStyle:"short"}).format(new Date(value));
@@ -1433,9 +1801,7 @@ function ParticipantNotifications({notify,onRead,onOpenEvent}:{notify:(s:string)
       let remoteAnnouncements:Announcement[]=[];let remoteInvitations:ClubInvitation[]=[];
       try{const response=await apiFetch("/api/club-data",{cache:"no-store"});if(response.ok){const data=await response.json() as {announcements?:Announcement[];invitations?:ClubInvitation[]};remoteAnnouncements=Array.isArray(data.announcements)?data.announcements:[];remoteInvitations=Array.isArray(data.invitations)?data.invitations:[]}}catch{}
       if(!active)return;
-      const announcementMap=new Map<string,Announcement>();
-      [...cleaned.filter(item=>!item.recipientName||item.recipientName===currentProfileName()),...remoteAnnouncements].forEach(item=>announcementMap.set(String(item.id),item));
-      const syncedAnnouncements=[...announcementMap.values()].sort((a,b)=>Date.parse(b.sentAt)-Date.parse(a.sentAt));
+      const syncedAnnouncements=mergeAnnouncements(cleaned.filter(item=>!item.recipientName||item.recipientName===currentProfileName()),remoteAnnouncements);
       setAnnouncements(syncedAnnouncements);
       appStorage.setItem("patikayolcusu-announcements",JSON.stringify(syncedAnnouncements));
       setReadIds(JSON.parse(appStorage.getItem("patikayolcusu-read-announcements")||"[]"));
@@ -1444,7 +1810,7 @@ function ParticipantNotifications({notify,onRead,onOpenEvent}:{notify:(s:string)
       const syncedInvitations=[...invitationMap.values()].sort((a,b)=>Date.parse(b.sentAt)-Date.parse(a.sentAt));setInvitations(syncedInvitations);appStorage.setItem("patikayolcusu-club-invitations",JSON.stringify(syncedInvitations));
       const savedConfirmation=appStorage.getItem("patikayolcusu-attendance-confirmation");
       if(savedConfirmation)setConfirmation(JSON.parse(savedConfirmation));
-    } catch {}};void load();return()=>{active=false};
+    } catch {}};const reloadRead=()=>{try{setReadIds(JSON.parse(appStorage.getItem("patikayolcusu-read-announcements")||"[]"))}catch{setReadIds([])}};void load();window.addEventListener("connecttrail-user-preferences-updated",reloadRead);return()=>{active=false;window.removeEventListener("connecttrail-user-preferences-updated",reloadRead)};
   },[]);
   useEffect(()=>setClubLogoFailed(false),[clubImage]);
   const formatDate=(value:string)=>new Intl.DateTimeFormat("tr-TR",{dateStyle:"medium",timeStyle:"short"}).format(new Date(value));
@@ -1453,7 +1819,7 @@ function ParticipantNotifications({notify,onRead,onOpenEvent}:{notify:(s:string)
     if(!readIds.includes(item.id)){
       const next=[...readIds,item.id];
       setReadIds(next);
-      appStorage.setItem("patikayolcusu-read-announcements",JSON.stringify(next));
+      void persistUserPreference("readAnnouncements",next);
       window.dispatchEvent(new Event("patikayolcusu-announcements-updated"));
       onRead();
       notify("Duyuru okundu olarak işaretlendi");
@@ -1474,7 +1840,7 @@ function ParticipantNotifications({notify,onRead,onOpenEvent}:{notify:(s:string)
   const markAllRead=()=>{
     const next=announcements.map(item=>item.id);
     setReadIds(next);
-    appStorage.setItem("patikayolcusu-read-announcements",JSON.stringify(next));
+    void persistUserPreference("readAnnouncements",next);
     window.dispatchEvent(new Event("patikayolcusu-announcements-updated"));
     onRead();
     notify("Tüm duyurular okundu olarak işaretlendi");
@@ -1525,7 +1891,7 @@ function CreateEvent({ notify }: {notify:(s:string)=>void}) {
   const [meetingPoint,setMeetingPoint]=useState("Gebze Center ana giriş"); const [meetingTime,setMeetingTime]=useState("07:30"); const [capacity,setCapacity]=useState("");
   const [feeAmount,setFeeAmount]=useState("");
   const [leadGuide,setLeadGuide]=useState(currentProfileName()); const [sweepGuide,setSweepGuide]=useState("");
-  const [editingId,setEditingId]=useState<number|null>(null); const [expandedId,setExpandedId]=useState<number|null>(null);
+  const [editingId,setEditingId]=useState<number|null>(null); const [,setExpandedId]=useState<number|null>(null);
   const [routePreview,setRoutePreview]=useState<{name:string;file:string;points?:RoutePoint[];distanceKm?:number}|null>(null);
   const [routeArchiveOpen,setRouteArchiveOpen]=useState(false);
   const [routeType,setRouteType]=useState<RouteType>("Tek yön");
@@ -1560,7 +1926,7 @@ function CreateEvent({ notify }: {notify:(s:string)=>void}) {
   useEffect(()=>{const saved=appStorage.getItem("patikayolcusu-events");if(saved){try{const parsed:ManagedEvent[]=JSON.parse(saved);const repaired=parsed.map(event=>{const normalized=event.published&&event.completedAt?{...event,completedAt:undefined}:event;const archivedPastEvent=normalized.published&&eventDateHasPassed(normalized.rawDate)?{...normalized,published:false,editedAt:normalized.editedAt||new Date().toISOString()}:normalized;const participantResponses=eventParticipantResponses(archivedPastEvent);return participantResponses.length!==archivedPastEvent.responses.length?{...archivedPastEvent,responses:participantResponses as EventResponse[]}:archivedPastEvent});setCreated(repaired);if(repaired.some((event,index)=>event!==parsed[index])){appStorage.setItem("patikayolcusu-events",JSON.stringify(repaired));window.dispatchEvent(new Event("patikayolcusu-events-updated"))}}catch{}}},[]);
   useEffect(()=>{let active=true;const loadClubEvents=async()=>{try{const response=await apiFetch("/api/events?scope=manager-events",{headers:clubAuthHeaders(),cache:"no-store"});if(!response.ok)return;const remote=await response.json() as ManagedEvent[];if(!active||!Array.isArray(remote))return;let local:ManagedEvent[]=[];try{local=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]")}catch{}const remoteIds=new Set(remote.map(event=>event.id));const merged=[...remote,...local.filter(event=>!remoteIds.has(event.id))];appStorage.setItem("patikayolcusu-events",JSON.stringify(merged));setCreated(merged);window.dispatchEvent(new Event("patikayolcusu-events-updated"))}catch{/* Yerel etkinlikler çevrimdışı da gösterilir. */}};const refresh=()=>{if(document.visibilityState==="visible")void loadClubEvents()};void loadClubEvents();window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);const timer=window.setInterval(refresh,30_000);return()=>{active=false;window.clearInterval(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh)}},[]);
   useEffect(()=>{created.filter(event=>event.published||Boolean(event.cancelledAt)||Boolean(event.completedAt)).forEach(event=>syncEventAnnouncement(event,false))},[created]);
-  useEffect(()=>{const loadReviews=()=>{try{const saved=appStorage.getItem("patikayolcusu-club-reviews");if(saved){const parsed:ClubReview[]=JSON.parse(saved);setArchiveReviews(current=>[...parsed,...current.filter(seed=>!parsed.some(item=>item.id===seed.id&&item.event===seed.event))])}}catch{}};loadReviews();window.addEventListener("patikayolcusu-reviews-updated",loadReviews);window.addEventListener("storage",loadReviews);return()=>{window.removeEventListener("patikayolcusu-reviews-updated",loadReviews);window.removeEventListener("storage",loadReviews)}},[]);
+  useEffect(()=>{let active=true;const merge=(local:ClubReview[],remote:ClubReview[])=>{const map=new Map<string,ClubReview>();[...remote,...local].forEach(item=>{if(item&&typeof item.event==="string")map.set(String(item.id??`${item.event}:${item.createdAt}`),item)});return[...map.values()]};const loadReviews=()=>{let local:ClubReview[]=[];try{const saved=appStorage.getItem("patikayolcusu-club-reviews");if(saved)local=JSON.parse(saved)}catch{}if(active&&local.length)setArchiveReviews(local);void apiFetch("/api/club-data",{cache:"no-store"}).then(async response=>{if(!response.ok)return;const data=await response.json() as {reviews?:ClubReview[]};if(!active||!Array.isArray(data.reviews))return;const merged=merge([],data.reviews);setArchiveReviews(merged)}).catch(()=>{})};loadReviews();window.addEventListener("patikayolcusu-reviews-updated",loadReviews);window.addEventListener("storage",loadReviews);return()=>{active=false;window.removeEventListener("patikayolcusu-reviews-updated",loadReviews);window.removeEventListener("storage",loadReviews)}},[]);
   useEffect(()=>{const loadPhotos=()=>{try{setArchivedRoutePhotos(JSON.parse(appStorage.getItem("patikayolcusu-live-route-photos")||"[]"))}catch{setArchivedRoutePhotos([])}};loadPhotos();window.addEventListener("patikayolcusu-route-photos-updated",loadPhotos);window.addEventListener("storage",loadPhotos);return()=>{window.removeEventListener("patikayolcusu-route-photos-updated",loadPhotos);window.removeEventListener("storage",loadPhotos)}},[]);
   useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),30_000);return()=>window.clearInterval(timer)},[]);
   const refreshManagerResponses=async()=>{
@@ -1577,7 +1943,9 @@ function CreateEvent({ notify }: {notify:(s:string)=>void}) {
   };
   useEffect(()=>{const loadResponses=()=>{void refreshManagerResponses().catch(()=>{})};loadResponses();const timer=window.setInterval(loadResponses,20000);return()=>window.clearInterval(timer)},[]);
   const persist=(events:ManagedEvent[],syncRemote=true)=>{setCreated(events);appStorage.setItem("patikayolcusu-events",JSON.stringify(events));window.dispatchEvent(new Event("patikayolcusu-events-updated"));if(syncRemote)void apiFetch("/api/events",{method:"POST",headers:clubAuthHeaders(),body:JSON.stringify({events})}).then(async response=>{if(!response.ok){let message="Etkinlik sunucuya kaydedilemedi";try{message=(await response.json() as {error?:string}).error||message}catch{}notify(message)}}).catch(()=>notify("Etkinlik sunucuya kaydedilemedi · Bağlantıyı kontrol edin"))};
-  useEffect(()=>{const pastPublished=created.filter(event=>event.published&&eventDateHasPassed(event.rawDate));if(!pastPublished.length)return;persist(created.map(event=>event.published&&eventDateHasPassed(event.rawDate)?{...event,published:false,editedAt:event.editedAt||new Date().toISOString()}:event))},[created,now]);
+  const persistRef=useRef(persist);
+  persistRef.current=persist;
+  useEffect(()=>{const pastPublished=created.filter(event=>event.published&&eventDateHasPassed(event.rawDate));if(!pastPublished.length)return;persistRef.current(created.map(event=>event.published&&eventDateHasPassed(event.rawDate)?{...event,published:false,editedAt:event.editedAt||new Date().toISOString()}:event))},[created,now]);
   const eventPhotoKey=(value:string)=>value.toLocaleLowerCase("tr-TR").replace(/[^a-z0-9çğıöşü]+/g,"").replace(/yürüyüşü|parkuru|rotası|rota/g,"");
   const eventArchivePhotos=(event:ManagedEvent)=>{const key=eventPhotoKey(event.name);const routePhotos=archivedRoutePhotos.filter(photo=>{const photoKey=eventPhotoKey(photo.routeName);const idMatches=photo.eventId===event.id||photo.eventId===event.archiveSourceId;return idMatches||Boolean(key&&photoKey&&(photoKey.includes(key)||key.includes(photoKey)))}).map(photo=>({id:photo.id,key:`route/${photo.id}`,url:photo.dataUrl,name:photo.ownerName||photo.guideName||"Etkinlik fotoğrafı",caption:`${photo.ownerRole||"Katılımcı"} · ${photo.ownerName||photo.guideName||"Üye"}`,uploadedAt:photo.capturedAt}));const combined=[...(event.archivePhotos||[]),...(event.photos||[]),...routePhotos];return combined.filter((photo,index)=>combined.findIndex(item=>item.id===photo.id)===index)};
   const applyRouteDurationEstimate=(distanceKm:number,elevationGainM=0)=>{const total=estimateEventDurationMinutes(distanceKm,elevationGainM);setDurationFromMinutes(total);return total};
@@ -1589,18 +1957,14 @@ function CreateEvent({ notify }: {notify:(s:string)=>void}) {
   const cancelEventForm=()=>{if(editingFromArchive&&editingId!==null){persist(created.filter(event=>event.id!==editingId));resetForm();setArchiveOpen(true);notify("Düzenlemeden vazgeçildi · Eski arşiv kaydı geri getirildi");return}resetForm()};
   const editEvent=(event:ManagedEvent,willPublish=false)=>{const total=event.durationMinutes||0;setFormOpen(true);setEditingId(event.id);setPublishAfterEdit(willPublish);setExpandedId(event.id);setName(event.name);setDate(event.rawDate);setMeetingPoint(event.point);setMeetingTime(event.time);setCapacity(event.capacity);setFeeAmount(event.feeAmount?String(event.feeAmount):"");setFile(event.route);setRoutePoints(event.routePoints||[]);setRouteDistanceKm(event.routeDistanceKm||0);setRouteType(event.routeType||"Tek yön");setDurationFromMinutes(total);setLeadGuide(event.leadGuide||currentProfileName());setSweepGuide(event.sweepGuide||"");window.scrollTo({top:0,behavior:"smooth"})};
   const openEventDetail=(event:ManagedEvent)=>{const total=event.durationMinutes||0;setFormOpen(true);setEditingFromArchive(false);setPublishAfterEdit(false);setExpandedId(event.id);setEditingId(event.id);setName(event.name);setDate(event.rawDate);setMeetingPoint(event.point);setMeetingTime(event.time);setCapacity(event.capacity);setFeeAmount(event.feeAmount?String(event.feeAmount):"");setFile(event.route);setRoutePoints(event.routePoints||[]);setRouteDistanceKm(event.routeDistanceKm||0);setRouteType(event.routeType||"Tek yön");setDurationFromMinutes(total);setLeadGuide(event.leadGuide||currentProfileName());setSweepGuide(event.sweepGuide||"");setCancelEvent(null);if(event.published&&!event.cancelledAt&&!event.completedAt)appStorage.setItem("patikayolcusu-selected-live-event-id",String(event.id));window.scrollTo({top:0,behavior:"smooth"})};
-  const closeEventDetail=()=>{setExpandedId(null);setEditingId(null);setCancelEvent(null)};
-  const saveEventDetail=(eventId:number)=>{if(!name.trim()||!date||!meetingPoint.trim()){notify("Etkinlik adı, tarih ve buluşma noktasını tamamlayın");return}if(leadGuide===sweepGuide){notify("Ana rehber ve artçı farklı kişiler olmalı");return}const totalDuration=enteredDurationMinutes();if(!Number.isFinite(totalDuration)||totalDuration<1){notify("Yürüyüş süresini SS:DD biçiminde girin");return}const prettyDate=new Intl.DateTimeFormat("tr-TR",{day:"numeric",month:"long",year:"numeric"}).format(new Date(`${date}T12:00:00`));persist(created.map(event=>event.id===eventId?{...event,name:name.trim(),date:prettyDate,rawDate:date,time:meetingTime,point:meetingPoint.trim(),capacity,feeAmount:Math.max(0,Number(feeAmount)||0),feePayment:"Etkinlik sonunda elden",route:file||event.route,routeType,durationMinutes:totalDuration,leadGuide,sweepGuide,leadGuideUserId:clubGuides.find(guide=>guide.name===leadGuide)?.userId,sweepGuideUserId:clubGuides.find(guide=>guide.name===sweepGuide)?.userId,editedAt:new Date().toISOString()}:event));notify("Etkinlik değişiklikleri ve ücret bilgisi kaydedildi")};
   const editArchivedEvent=(event:ManagedEvent)=>{
     const album=eventArchivePhotos(event);const selectedId=event.archiveCoverPhotoId||archivePhotoSelections[event.id]||event.coverPhotoId||album[0]?.id;const selected=album.find(photo=>photo.id===selectedId);
     const workingCopy=event.archiveWorkingCopy?event:{...event,id:Date.now(),published:false,publishedAt:undefined,cancelledAt:undefined,completedAt:undefined,editedAt:new Date().toISOString(),responses:[],archivePhotos:album,archiveCoverPhotoId:selectedId,photos:selected?[selected]:event.photos||[],coverPhotoId:selected?.id||event.coverPhotoId,archiveWorkingCopy:true,archiveSourceId:event.id,clonedFrom:`${event.date} tarihli “${event.name}” arşiv kaydı`};
     if(!event.archiveWorkingCopy)persist([workingCopy,...created]);
     setEditingFromArchive(true);setArchiveOpen(false);editEvent(workingCopy,false)
   };
-  const prepareArchivePublish=(event:ManagedEvent)=>{setArchivePublishSourceId(event.id);setPublishConfirm(event)};
   const confirmDiscardArchiveCopy=()=>{if(!discardArchiveCopy)return;persist(created.filter(event=>event.id!==discardArchiveCopy.id));setDiscardArchiveCopy(null);notify("Yayınlamaktan vazgeçildi · Eski arşiv kaydı korundu")};
   const useArchivedRoute=(route:SavedRoute)=>{setFile(`${route.name}.kayıtlı-parkur`);const points=savedRouteMapPoints(route);const distanceKm=route.distanceKm||routeDistance(points);const estimatedMinutes=applyRouteDurationEstimate(distanceKm,route.elevationGainM||0);setRoutePoints(points);setRouteDistanceKm(distanceKm);setRouteType(route.routeType||"Tek yön");if(!name.trim())setName(route.name);setRouteArchiveOpen(false);notify(`${route.name} yüklendi · Tahmini süre ${formatEventDuration(estimatedMinutes)}`)};
-  const reuseArchivedEvent=(event:ManagedEvent,mode:"route"|"event")=>{setEditingId(null);setPhotoManagerEventId(null);setFormOpen(true);setArchiveOpen(false);setFile(event.route);setRoutePoints(event.routePoints||[]);setRouteDistanceKm(event.routeDistanceKm||0);setRouteType(event.routeType||"Tek yön");setCloneSource(mode==="event"?event:null);setPendingPhotos(mode==="event"?[...(event.photos||[])]:[]);if(mode==="event"){setName(event.name);setMeetingPoint(event.point);setFeeAmount(event.feeAmount?String(event.feeAmount):"");const total=event.durationMinutes||0;setDurationFromMinutes(total);setDate(currentLocalDate());setMeetingTime(event.time);setCapacity("30");setLeadGuide(currentProfileName());setSweepGuide("");notify("Etkinlik bilgileri ve ücreti yeni taslağa aktarıldı · Tarih ve görevlileri seçin")}else{setName(event.name);setDate(currentLocalDate());setMeetingPoint("");setMeetingTime("07:30");setCapacity("");setFeeAmount("");const elevationGain=calculateElevationStats((event.routePoints||[]).flatMap(point=>Number.isFinite(point.ele)?[point.ele as number]:[]))?.gain||0;const estimatedMinutes=applyRouteDurationEstimate(event.routeDistanceKm||routeDistance(event.routePoints||[]),elevationGain);notify(`Yalnızca rota yeni etkinliğe aktarıldı · Tahmini süre ${formatEventDuration(estimatedMinutes)}`)}window.scrollTo({top:0,behavior:"smooth"})};
   const restoreArchiveRecord=(event:ManagedEvent,willPublish=false)=>{const album=eventArchivePhotos(event);const selectedId=event.archiveCoverPhotoId||archivePhotoSelections[event.id]||event.coverPhotoId||album[0]?.id;const selected=album.find(photo=>photo.id===selectedId);const restored:ManagedEvent={...event,id:Date.now(),published:false,publishedAt:undefined,cancelledAt:undefined,completedAt:undefined,editedAt:new Date().toISOString(),responses:[],archivePhotos:album,archiveCoverPhotoId:selectedId,photos:selected?[selected]:event.photos||[],coverPhotoId:selected?.id||event.coverPhotoId,archiveWorkingCopy:true,archiveSourceId:event.id,clonedFrom:`${event.date} tarihli “${event.name}” arşiv kaydı`};persist([restored,...created]);setEditingFromArchive(true);setArchiveOpen(false);editEvent(restored,willPublish)};
   const openPhotosInForm=()=>{if(editingId){setPhotoManagerEventId(editingId);return}if(!name.trim()){notify("Önce etkinlik adını yazın");return}const totalDuration=enteredDurationMinutes();if(!Number.isFinite(totalDuration)||totalDuration<1){notify("Yürüyüş süresini SS:DD biçiminde girin");return}const newId=Date.now();const prettyDate=new Intl.DateTimeFormat("tr-TR",{day:"numeric",month:"long",year:"numeric"}).format(new Date(`${date}T12:00:00`));const draft:ManagedEvent={id:newId,name:name.trim(),date:prettyDate,rawDate:date,time:meetingTime,point:meetingPoint,capacity,feeAmount:Math.max(0,Number(feeAmount)||0),feePayment:"Etkinlik sonunda elden",route:file||"",routePoints,routeDistanceKm,routeType,durationMinutes:Math.max(1,totalDuration),leadGuide,sweepGuide,leadGuideUserId:clubGuides.find(guide=>guide.name===leadGuide)?.userId,sweepGuideUserId:clubGuides.find(guide=>guide.name===sweepGuide)?.userId,published:false,responses:[],photos:[]};persist([draft,...created]);setEditingId(newId);setExpandedId(newId);setPhotoManagerEventId(newId)};
   const saveEvent=()=>{if(!name.trim()||!date||!meetingPoint.trim()){notify("Etkinlik adı, tarih ve buluşma noktasını tamamlayın");return}if(leadGuide===sweepGuide){notify("Ana rehber ve artçı farklı kişiler olmalı");return}const totalDuration=enteredDurationMinutes();if(!Number.isFinite(totalDuration)||totalDuration<1){notify("Yürüyüş süresini SS:DD biçiminde girin");return}const prettyDate=new Intl.DateTimeFormat("tr-TR",{day:"numeric",month:"long",year:"numeric"}).format(new Date(`${date}T12:00:00`));const normalizedFee=Math.max(0,Number(feeAmount)||0);const returnToArchive=editingFromArchive;if(editingId){const savedAt=new Date().toISOString();persist(created.map(e=>e.id===editingId?{...e,name,date:prettyDate,rawDate:date,time:meetingTime,point:meetingPoint,capacity,feeAmount:normalizedFee,feePayment:"Etkinlik sonunda elden",route:file||e.route,routePoints:routePoints.length?routePoints:e.routePoints,routeDistanceKm:routeDistanceKm||e.routeDistanceKm,routeType,durationMinutes:totalDuration,leadGuide,sweepGuide,leadGuideUserId:clubGuides.find(guide=>guide.name===leadGuide)?.userId,sweepGuideUserId:clubGuides.find(guide=>guide.name===sweepGuide)?.userId,editedAt:savedAt}:e));setExpandedId(editingId);notify("Değişiklikler ve ücret bilgisi kaydedildi · Arşivde en üste taşındı")}else{const newId=Date.now();const newEvent:ManagedEvent={id:newId,name,date:prettyDate,rawDate:date,time:meetingTime,point:meetingPoint,capacity,feeAmount:normalizedFee,feePayment:"Etkinlik sonunda elden",route:file||"",routePoints,routeDistanceKm,routeType,durationMinutes:totalDuration,leadGuide,sweepGuide,leadGuideUserId:clubGuides.find(guide=>guide.name===leadGuide)?.userId,sweepGuideUserId:clubGuides.find(guide=>guide.name===sweepGuide)?.userId,published:false,responses:[],photos:pendingPhotos,coverPhotoId:pendingPhotos[0]?.id,clonedFrom:cloneSource?`${cloneSource.date} tarihli “${cloneSource.name}”`:undefined};persist([newEvent,...created]);setExpandedId(newId);notify(cloneSource?"Arşivden yeni etkinlik taslağı oluşturuldu":"Etkinlik taslak olarak oluşturuldu · Kontrol edip yayınlayın")}resetForm();if(returnToArchive){setArchiveOpen(true)}else{window.setTimeout(()=>document.getElementById("event-publish-flow")?.scrollIntoView({behavior:"smooth",block:"center"}),100)}};
@@ -1635,7 +1999,7 @@ function CreateEvent({ notify }: {notify:(s:string)=>void}) {
       ...(publishedEvent.leadGuide?[{id:Date.now()+11,title:assignedRoleMessage("Ana Rehber"),message:`${publishedEvent.name} yürüyüşünde ${assignedRoleMessage("Ana Rehber").toLocaleLowerCase("tr-TR")}. ${publishedEvent.date} · ${publishedEvent.time}. Yürüyüşü etkinlik günü Canlı haritadan başlatabilirsiniz.`,sentAt:publishedAt,recipients:1,recipientName:publishedEvent.leadGuide,eventId:publishedEvent.id,eventName:publishedEvent.name,kind:"assignment" as const}]:[]),
       ...(publishedEvent.sweepGuide?[{id:Date.now()+12,title:assignedRoleMessage("Artçı Rehber"),message:`${publishedEvent.name} yürüyüşünde ${assignedRoleMessage("Artçı Rehber").toLocaleLowerCase("tr-TR")}. ${publishedEvent.date} · ${publishedEvent.time}. Ana rehber yürüyüşü başlattığında canlı takip ekranınız açılacaktır.`,sentAt:publishedAt,recipients:1,recipientName:publishedEvent.sweepGuide,eventId:publishedEvent.id,eventName:publishedEvent.name,kind:"assignment" as const}]:[])
     ];
-    appStorage.setItem("patikayolcusu-announcements",JSON.stringify([...assignmentNotices,...announcements.filter(item=>!(item.eventId===publishedEvent.id&&item.kind==="assignment"))]));
+    appStorage.setItem("patikayolcusu-announcements",JSON.stringify(mergeAnnouncements(announcements,assignmentNotices)));
     window.dispatchEvent(new Event("patikayolcusu-announcements-updated"));
     setPublishConfirm(null);setArchiveOpen(false);setNow(Date.now());
     }catch(error){notify(error instanceof Error?`${error.message} · Bağlantıyı kontrol edip yeniden deneyin`:"Etkinlik diğer üyelere gönderilemedi · Bağlantıyı kontrol edip yeniden deneyin")}
@@ -1738,8 +2102,6 @@ function CreateEvent({ notify }: {notify:(s:string)=>void}) {
     ?liveArchive.filter(event=>`${event.name} ${event.date} ${event.point}`.toLocaleLowerCase("tr-TR").includes(normalizedArchiveSearch))
     :liveArchive;
   const highlightedArchiveEventId=liveArchive.find(event=>event.archiveWorkingCopy&&event.editedAt)?.id;
-  const detailEventSource=expandedId!==null&&editingId===expandedId?created.find(event=>event.id===expandedId&&event.published&&!event.cancelledAt):undefined;
-  const detailEvent=detailEventSource?{...detailEventSource,responses:eventParticipantResponses(detailEventSource)}:undefined;
   return <div className="page event-manager"><div className="title-row event-page-head"><div><p className="eyebrow">ETKİNLİK YÖNETİMİ</p><h1>{formOpen?(editingId?"Etkinliği düzenle":"Yeni yürüyüş oluştur"):"Etkinlikler"}</h1><p className="muted form-lead">{formOpen?(editingId?"Bilgileri güncelleyin ve kaydedin.":"Koordinat, rota, tarih ve buluşma bilgilerini tamamlayın."):"Oluşturduğunuz yürüyüşleri buradan düzenleyin ve yayınlayın."}</p></div>{!formOpen&&<div className="event-head-actions"><button className="event-archive-button" onClick={()=>setArchiveOpen(true)}>⌁ Etkinlik arşivi</button><button className="primary open-event-form" onClick={openCreateForm}>＋ Etkinlik oluştur</button></div>}</div>
     {formOpen&&<>{cloneSource&&<div className="archive-copy-notice"><b>Arşivden yeni taslak</b><span>{cloneSource.date} tarihli “{cloneSource.name}” etkinliğinden oluşturuluyor. Eski katılımcılar ve kişisel kayıtlar aktarılmadı.</span></div>}<section className="form-card event-form-panel"><div className="event-form-grid"><div className={`route-card ${file?"has-route":"empty-route"}`}><h3>Koordinat ve rota</h3><p className="muted">GPX rota dosyanızı yükleyin.</p><div className="route-input-row"><div className="route-upload-field"><span className="route-field-label">GPX rota dosyası</span><label className={`upload ${routeReading?"reading":""}`}><input type="file" disabled={routeReading} onChange={e=>loadGpx(e.target.files?.[0]||null)} /><span>{routeReading?"…":"⇧"}</span><strong>{routeReading?"GPX okunuyor":file||"Rota ekle"}</strong>{file&&routePoints.length>0&&<small>{`${routePoints.length} koordinat`}</small>}</label></div><label className="route-type-field">Parkur yönü<select value={routeType} onChange={e=>setRouteType(e.target.value as RouteType)}><option value="Tek yön">→ Tek yön</option><option value="Gidiş-dönüş">↔ Gidiş–dönüş</option></select></label></div>{file&&<><button className="view-route-btn" disabled={!routePoints.length} onClick={()=>setRoutePreview({name:name||"Yeni yürüyüş rotası",file,points:routePoints,distanceKm:routeDistanceKm})}>⌖ Gerçek haritada gör</button></>}</div>
       <div className="fields details-card"><h3>Etkinlik bilgileri</h3><label>Etkinlik adı<input value={name} onChange={e=>setName(e.target.value)} /></label><div className="event-schedule-row"><label className="event-date-field">Tarih<input type="date" value={date} onChange={e=>setDate(e.target.value)} /></label><label className="event-capacity-field">Kontenjan<input type="text" inputMode="numeric" pattern="[0-9]*" value={capacity} onChange={e=>setCapacity(e.target.value.replace(/\D/g,""))} /></label><label className="duration-time-field">Yürüyüş süresi<input type="text" inputMode="numeric" maxLength={5} placeholder="00:00" aria-label="Yürüyüş süresi, saat ve dakika" value={durationText} onChange={e=>{let value=e.target.value.replace(/[^0-9:]/g,"");if(!value.includes(":")&&value.length>2)value=`${value.slice(0,2)}:${value.slice(2)}`;setDurationText(value.slice(0,5))}} onBlur={()=>{const total=enteredDurationMinutes();if(Number.isFinite(total))setDurationFromMinutes(total)}}/></label></div><div className="event-fee-field"><label>Katılım ücreti (₺)<input type="number" min="0" step="1" value={feeAmount} placeholder="Tutar girin" onChange={e=>setFeeAmount(e.target.value)} /></label></div><div className="meeting-fields compact-row"><label>Buluşma noktası<input value={meetingPoint} onChange={e=>setMeetingPoint(e.target.value)} /></label><label>Buluşma saati<input type="time" value={meetingTime} onChange={e=>setMeetingTime(e.target.value)} /></label></div><div className="guide-fields"><p className="guide-title">Rehber görevlendirmesi</p><div className="two compact-row"><label>Ana rehber<select value={leadGuide} onChange={e=>setLeadGuide(e.target.value)}>{clubGuides.map(guide=><option key={guide.userId||guide.name} value={guide.name} disabled={guide.name===sweepGuide}>{guide.name}</option>)}</select></label><label>Artçı<select value={sweepGuide} onChange={e=>setSweepGuide(e.target.value)}><option value="">Artçı seçin</option>{clubGuides.map(guide=><option key={guide.userId||guide.name} value={guide.name} disabled={guide.name===leadGuide}>{guide.name}</option>)}</select></label></div></div><div className="event-photos-in-form"><strong>Etkinlik fotoğrafları</strong><small>Fotoğraf seçme, önizleme ve kapak ayarları bu pencerenin içinde açılır.</small>{!photoManagerEventId&&<button type="button" onClick={openPhotosInForm}>＋ Fotoğraf seç ve kapak yap</button>}{photoManagerEventId&&created.find(event=>event.id===photoManagerEventId)&&<EventPhotoManager embedded event={created.find(event=>event.id===photoManagerEventId)!} notify={notify} onClose={()=>setPhotoManagerEventId(null)} onChange={saveEventPhotos}/>}</div></div></div></section>
@@ -1896,7 +2258,9 @@ function RoutePlannerMap({controlPoints,routePoints,onChange,language,notify,tra
   useEffect(()=>{const saved=appStorage.getItem("connecttrail-route-map-view");if(saved==="2d"||saved==="3d")setViewMode(saved)},[]);
   useEffect(()=>{setHighDensityTiles(window.devicePixelRatio>1.25)},[]);
   useEffect(()=>{if(!mapRef.current)return;const observer=new ResizeObserver(([entry])=>{if(entry.contentRect.width>0&&entry.contentRect.height>0)setSize({width:entry.contentRect.width,height:entry.contentRect.height})});observer.observe(mapRef.current);return()=>observer.disconnect()},[]);
-  useEffect(()=>{if(!followPoint){followingRef.current=false;return}setUserLocation(followPoint);setCenter(followPoint);if(!followingRef.current)setZoom(value=>Math.max(navigationActive?15:14,value));followingRef.current=true},[followPoint?.lat,followPoint?.lon,navigationActive]);
+  const followPointRef=useRef(followPoint);
+  followPointRef.current=followPoint;
+  useEffect(()=>{const point=followPointRef.current;if(!point){followingRef.current=false;return}setUserLocation(point);setCenter(point);if(!followingRef.current)setZoom(value=>Math.max(navigationActive?15:14,value));followingRef.current=true},[followPoint?.lat,followPoint?.lon,navigationActive]);
   useEffect(()=>{if(!readOnly||routePoints.length<2)return;const minLat=Math.min(...routePoints.map(point=>point.lat)),maxLat=Math.max(...routePoints.map(point=>point.lat)),minLon=Math.min(...routePoints.map(point=>point.lon)),maxLon=Math.max(...routePoints.map(point=>point.lon));const nextCenter={lat:(minLat+maxLat)/2,lon:(minLon+maxLon)/2};const pad=reportView?Math.min(54,size.width*.12):90;let nextZoom=3;for(let candidate=18;candidate>=3;candidate--){const northWest=osmWorldPoint({lat:maxLat,lon:minLon},candidate),southEast=osmWorldPoint({lat:minLat,lon:maxLon},candidate);if(Math.abs(southEast.x-northWest.x)<=Math.max(1,size.width-pad)&&Math.abs(southEast.y-northWest.y)<=Math.max(1,size.height-(reportView?Math.min(100,size.height*.12):90))){nextZoom=candidate;break}}setCenter(nextCenter);setZoom(nextZoom)},[readOnly,reportView,routePoints,size.width,size.height]);
   const tileZoom=Math.round(zoom),pinchScale=2**(zoom-tileZoom);
   const worldCenter=osmWorldPoint(center,tileZoom),tileSize=256,tileCount=2**tileZoom;
@@ -1941,7 +2305,7 @@ function RoutePlannerMap({controlPoints,routePoints,onChange,language,notify,tra
   </div>
 }
 
-function RealRouteMap({points,interactive=true,layer="standard",navigationActive=false,followPoint=null,navigationHeading=null,navigationBearing=null,showRoute=true,showFinishMarker=true,showAttribution=true,reportFit=false,zoomMultiplier=1,onZoomMultiplierChange,panEnabled=false,recenterToken=0,walkedPoints=[],selfMarker,walkers=[],walkerAvatars={},onSelectWalker,leadGuideUserId,leadGuideName,sweepGuideUserId,sweepGuideName}:{points:RoutePoint[];interactive?:boolean;layer?:MapLayer;navigationActive?:boolean;followPoint?:RoutePoint|null;navigationHeading?:number|null;navigationBearing?:number|null;showRoute?:boolean;showFinishMarker?:boolean;showAttribution?:boolean;reportFit?:boolean;zoomMultiplier?:number;onZoomMultiplierChange?:(value:number)=>void;panEnabled?:boolean;recenterToken?:number;walkedPoints?:RoutePoint[];selfMarker?:{name:string;photo:string;onClick:()=>void};walkers?:LiveWalker[];walkerAvatars?:Record<string,string>;onSelectWalker?:(walker:LiveWalker)=>void;leadGuideUserId?:string;leadGuideName?:string;sweepGuideUserId?:string;sweepGuideName?:string}){
+function RealRouteMap({points,interactive=true,layer="standard",navigationActive=false,followPoint=null,navigationHeading=null,navigationBearing=null,showRoute=true,showFinishMarker=true,showAttribution=true,reportFit=false,zoomMultiplier=1,onZoomMultiplierChange,panEnabled=false,recenterToken=0,walkedPoints=[],selfMarker,walkers=[],walkerAvatars={},onSelectWalker}:{points:RoutePoint[];interactive?:boolean;layer?:MapLayer;navigationActive?:boolean;followPoint?:RoutePoint|null;navigationHeading?:number|null;navigationBearing?:number|null;showRoute?:boolean;showFinishMarker?:boolean;showAttribution?:boolean;reportFit?:boolean;zoomMultiplier?:number;onZoomMultiplierChange?:(value:number)=>void;panEnabled?:boolean;recenterToken?:number;walkedPoints?:RoutePoint[];selfMarker?:{name:string;photo:string;onClick:()=>void};walkers?:LiveWalker[];walkerAvatars?:Record<string,string>;onSelectWalker?:(walker:LiveWalker)=>void;leadGuideUserId?:string;leadGuideName?:string;sweepGuideUserId?:string;sweepGuideName?:string}){
   const mapRef=useRef<HTMLDivElement>(null);
   const dragRef=useRef<{pointerId:number;x:number;y:number;world:{x:number;y:number}}|null>(null);
   const pointersRef=useRef(new Map<number,{x:number;y:number}>());
@@ -1972,8 +2336,8 @@ function RealRouteMap({points,interactive=true,layer="standard",navigationActive
   useEffect(()=>{setHighDensity(window.devicePixelRatio>1.25)},[]);
   const worldCenter=osmWorldPoint(center,zoom);const tileSize=256;const halfWidth=size.width/(2*mapScale),halfHeight=size.height/(2*mapScale),tileRadius=navigationActive?Math.hypot(halfWidth,halfHeight):0;const minTileX=Math.floor((worldCenter.x-(tileRadius||halfWidth))/tileSize)-1,maxTileX=Math.floor((worldCenter.x+(tileRadius||halfWidth))/tileSize)+1,minTileY=Math.floor((worldCenter.y-(tileRadius||halfHeight))/tileSize)-1,maxTileY=Math.floor((worldCenter.y+(tileRadius||halfHeight))/tileSize)+1;const tileCount=2**zoom;
   const tiles=[] as {x:number;y:number;left:number;top:number;key:string}[];for(let y=minTileY;y<=maxTileY;y++)for(let x=minTileX;x<=maxTileX;x++){if(y>=0&&y<tileCount){const wrapped=((x%tileCount)+tileCount)%tileCount;tiles.push({x:wrapped,y,left:x*tileSize-worldCenter.x+size.width/2,top:y*tileSize-worldCenter.y+size.height/2,key:`${zoom}-${x}-${y}`})}}
-  const projectSegments=(route:RoutePoint[])=>{const segments:string[][]=[[]];for(const point of route){if(point.breakBefore&&segments.at(-1)!.length)segments.push([]);const world=osmWorldPoint(point,zoom);segments.at(-1)!.push(`${world.x-worldCenter.x+size.width/2},${world.y-worldCenter.y+size.height/2}`)}return segments.filter(segment=>segment.length>1).map(segment=>segment.join(" "))};
-  const projectedSegments=useMemo(()=>projectSegments(points),[points,zoom,worldCenter.x,worldCenter.y,size.width,size.height]),walkedProjectedSegments=useMemo(()=>projectSegments(walkedPoints),[walkedPoints,zoom,worldCenter.x,worldCenter.y,size.width,size.height]);
+  const projectSegments=useCallback((route:RoutePoint[])=>{const segments:string[][]=[[]];for(const point of route){if(point.breakBefore&&segments.at(-1)!.length)segments.push([]);const world=osmWorldPoint(point,zoom);segments.at(-1)!.push(`${world.x-worldCenter.x+size.width/2},${world.y-worldCenter.y+size.height/2}`)}return segments.filter(segment=>segment.length>1).map(segment=>segment.join(" "))},[zoom,worldCenter.x,worldCenter.y,size.width,size.height]);
+  const projectedSegments=useMemo(()=>projectSegments(points),[points,projectSegments]),walkedProjectedSegments=useMemo(()=>projectSegments(walkedPoints),[walkedPoints,projectSegments]);
   const reportArrows=reportFit?routeReportArrows(points.map(point=>{const world=osmWorldPoint(point,zoom);return{x:world.x-worldCenter.x+size.width/2,y:world.y-worldCenter.y+size.height/2}}),points.map(point=>Boolean(point.breakBefore))):[];
   const marker=(point:RoutePoint)=>{const world=osmWorldPoint(point,zoom);return {left:world.x-worldCenter.x+size.width/2,top:world.y-worldCenter.y+size.height/2}};const start=marker(points[0]),finish=marker(points[points.length-1]);
   const controlledHeading=useControlledMapHeading(navigationHeading??navigationBearing,navigationActive);
@@ -1983,7 +2347,6 @@ function RealRouteMap({points,interactive=true,layer="standard",navigationActive
   const screenPosition=(position:{left:number;top:number})=>({left:size.width/2+mapScale*((position.left-size.width/2)*Math.cos(angle)-(position.top-size.height/2)*Math.sin(angle)),top:size.height/2+mapScale*((position.left-size.width/2)*Math.sin(angle)+(position.top-size.height/2)*Math.cos(angle))});
   const locationStyle=locationPosition?{...screenPosition(locationPosition),transform:selfMarker?undefined:`translate(-50%,-50%) rotate(${-navigationRotation}deg)`}:undefined;
   const positionedWalkers=walkers.filter(walker=>!walker.self).map(walker=>({...walker,position:screenPosition(marker({lat:walker.lat,lon:walker.lon}))}));
-  const routeScreenPoints=showRoute?points.map(point=>screenPosition(marker(point))):[];
   const displayedWalkers=liveWalkerDisplayPositions(positionedWalkers);
   const pointerDistance=()=>{const [first,second]=[...pointersRef.current.values()];return first&&second?Math.hypot(first.x-second.x,first.y-second.y):0};
   const onPanDown=(event:React.PointerEvent<HTMLDivElement>)=>{if(!panEnabled||event.target instanceof Element&&event.target.closest("a,button"))return;pointersRef.current.set(event.pointerId,{x:event.clientX,y:event.clientY});event.currentTarget.setPointerCapture(event.pointerId);if(pointersRef.current.size===2){pinchRef.current={distance:Math.max(1,pointerDistance()),zoom:zoomMultiplier};dragRef.current=null}else if(pointersRef.current.size===1){dragRef.current={pointerId:event.pointerId,x:event.clientX,y:event.clientY,world:osmWorldPoint(center,zoom)}}};
@@ -2006,45 +2369,13 @@ function RoutePreview({name,file,points,distanceKm,onClose}:{name:string;file:st
 }
 
 function Applications({notify}:{notify:(s:string)=>void}) {
-  const clubName=useClubName();
-  const clubImage=useClubImage();
-  const [view,setView]=useState<"participants"|"members">(()=>sessionStorage.getItem("patikayolcusu-applications-view")==="members"?"members":"participants");
+  const notifyRef=useRef(notify); notifyRef.current=notify;
   const [requests,setRequests]=useState<MemberRequest[]>(initialMemberRequests);
   const [membershipBusy,setMembershipBusy]=useState(false);
-  const [activeEvent,setActiveEvent]=useState<ManagedEvent|null>(null);
-  const [confirmationPrepared,setConfirmationPrepared]=useState(false);
-  const [healthDetail,setHealthDetail]=useState<HealthInfo|null>(null);
   const loadMemberRequests=async()=>{const response=await apiFetch("/api/club-memberships?scope=manager",{headers:clubAuthHeaders(),cache:"no-store"});const data=await response.json() as {requests?:MemberRequest[];error?:string};if(!response.ok)throw new Error(data.error||"Üyelik başvuruları alınamadı.");setRequests(Array.isArray(data.requests)?data.requests:[])};
-  useEffect(()=>{sessionStorage.removeItem("patikayolcusu-applications-view");try{const events:ManagedEvent[]=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]");setActiveEvent(events.find(event=>event.published&&!event.cancelledAt)||null);setConfirmationPrepared(Boolean(appStorage.getItem("patikayolcusu-attendance-confirmation")))}catch{}void loadMemberRequests().catch(error=>notify(error instanceof Error?error.message:"Üyelik başvuruları yüklenemedi"))},[]);
-  const updateRequest=(id:number,patch:Partial<MemberRequest>)=>{setRequests(current=>{const next=current.map(item=>item.id===id?{...item,...patch}:item);appStorage.setItem("patikayolcusu-member-requests",JSON.stringify(next));window.dispatchEvent(new Event("patikayolcusu-member-requests-updated"));return next})};
+  useEffect(()=>{sessionStorage.removeItem("patikayolcusu-applications-view");void loadMemberRequests().catch(error=>notifyRef.current(error instanceof Error?error.message:"Üyelik başvuruları yüklenemedi"))},[]);
   const decideRequest=async(request:MemberRequest,status:"approved"|"rejected")=>{if(!request.userId)return;setMembershipBusy(true);try{const response=await apiFetch("/api/club-memberships",{method:"POST",headers:clubAuthHeaders(),body:JSON.stringify({action:"decide",userId:request.userId,status})});const data=await response.json() as {error?:string};if(!response.ok)throw new Error(data.error||"Karar kaydedilemedi.");await loadMemberRequests();notify(status==="approved"?`${request.name} kulüp üyeliğine onaylandı`:`${request.name} kulüp üyelik talebi reddedildi`)}catch(error){notify(error instanceof Error?error.message:"Karar kaydedilemedi")}finally{setMembershipBusy(false)}};
-  const persistEvent=(nextEvent:ManagedEvent)=>{try{const events:ManagedEvent[]=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]");appStorage.setItem("patikayolcusu-events",JSON.stringify(events.map(event=>event.id===nextEvent.id?nextEvent:event)));setActiveEvent(nextEvent);window.dispatchEvent(new Event("patikayolcusu-events-updated"))}catch{notify("Katılımcı durumu kaydedilemedi")}};
-  const approveParticipant=(name:string)=>{if(!activeEvent)return;if(eventStaffRole(activeEvent,name)){notify("Rehber ve artçı katılımcı kontenjanından ayrı tutulur");return}const limit=Math.max(0,Number(activeEvent.capacity)||0);const approved=approvedEventParticipants(activeEvent).length;if(approved>=limit){notify("Etkinlik kontenjanı dolu · Yeni onay kapatıldı");return}const next={...activeEvent,responses:activeEvent.responses.map(item=>item.name===name?{...item,approved:true}:item),capacityFullNotifiedAt:approved+1>=limit?new Date().toISOString():activeEvent.capacityFullNotifiedAt};persistEvent(next);notify(approved+1>=limit?`${name} onaylandı · Kontenjan doldu ve yeni katılım kapatıldı`:`${name} onaylandı · ${approved+1}/${limit}`)};
-  const rejectParticipant=(name:string)=>{if(!activeEvent)return;persistEvent({...activeEvent,responses:activeEvent.responses.map(item=>item.name===name?{...item,status:"not-joining" as const,approved:false}:item)});notify(`${name} katılım listesine alınmadı`)};
-  const createListPdf=()=>{
-    const pdfCopy=participantPdfCopy();
-    const event=activeEvent;
-    const programIcon=`${window.location.origin}/brand/patikayolcusu-app-icon.png`;
-    if(!event){notify("Yayında etkinlik bulunmuyor");return}
-    const pdfEventDate=event.rawDate?new Intl.DateTimeFormat(pdfCopy.locale,{day:"numeric",month:"long",year:"numeric"}).format(new Date(`${event.rawDate}T12:00:00`)):event.date;
-    const confirmed=approvedEventParticipants(event);
-    const escapeHtml=(value:string)=>value.replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[char]||char));
-    const rows=confirmed.map((response,index)=>{const detail=getParticipantPdfDetail(response.name);return `<tr><td>${index+1}</td><td>${escapeHtml(response.name)}</td><td>${escapeHtml(detail.phone)}</td><td>${escapeHtml(detail.identity)}</td><td></td></tr>`}).join("");
-    const emptyRows=Array.from({length:4},(_,index)=>`<tr class="empty"><td>${confirmed.length+index+1}</td><td></td><td></td><td></td><td></td></tr>`).join("");
-    const logo=clubImage?`<img src="${clubImage}" alt="Kulüp logosu"/>`:`<div class="logo-fallback">İP</div>`;
-    openPdfPage(`<!doctype html><html lang="${pdfCopy.lang}"><head><meta charset="utf-8"><title>${escapeHtml(event.name)} ${pdfCopy.title}</title><style>@page{size:A4 landscape;margin:14mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#075f3f;margin:0;position:relative}.pdf-watermark{position:fixed;left:50%;top:50%;width:277mm;height:190mm;object-fit:contain;transform:translate(-50%,-50%);opacity:.075;z-index:0;pointer-events:none}.pdf-content{position:relative;z-index:1}.head{display:flex;align-items:center;gap:18px;border-bottom:3px solid #0a8f5b;padding-bottom:14px}.head>img,.logo-fallback,.program-icon{width:72px;height:72px;border-radius:50%;object-fit:cover}.program-icon{margin-left:auto}.logo-fallback{display:grid;place-items:center;background:#0a8f5b;color:white;font-size:24px;font-weight:800}.head h1{margin:0;font-size:23px}.head p{margin:5px 0 0;color:#3c785e;font-size:12px}.meta{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:15px 0}.meta div{border:1px solid #a9ddc6;border-radius:8px;padding:9px}.meta b,.meta span{display:block}.meta b{font-size:9px;text-transform:uppercase;color:#718078;margin-bottom:4px}.meta span{font-size:12px}table{width:100%;border-collapse:collapse;font-size:11px}th{background:#0a8f5b;color:white;padding:9px 7px;text-align:left}td{height:35px;border:1px solid #9dd5bb;padding:7px}.empty td{height:38px}th:first-child,td:first-child{width:38px;text-align:center}th:last-child,td:last-child{width:150px}.foot{display:flex;justify-content:space-between;margin-top:13px;color:#718078;font-size:9px}.signatures{display:flex;gap:55px;margin-top:23px;font-size:10px}.signatures div{width:180px;text-align:center;border-top:1px solid #718078;padding-top:6px}</style></head><body><img class="pdf-watermark" src="${programIcon}" alt=""/><main class="pdf-content"><header class="head">${logo}<div><h1>${escapeHtml(clubName)}</h1><p>${pdfCopy.subtitle}</p></div><img class="program-icon" src="${programIcon}" alt="ConnectTrail simgesi"/></header><section class="meta"><div><b>${pdfCopy.event}</b><span>${escapeHtml(event.name)}</span></div><div><b>${pdfCopy.date}</b><span>${escapeHtml(pdfEventDate)} · ${escapeHtml(event.time)}</span></div><div><b>${pdfCopy.guides}</b><span>${escapeHtml(event.leadGuide)} / ${escapeHtml(event.sweepGuide)}</span></div><div><b>${pdfCopy.confirmed}</b><span>${confirmed.length} ${pdfCopy.people}</span></div></section><table><thead><tr><th>No</th><th>${pdfCopy.name}</th><th>${pdfCopy.phone}</th><th>${pdfCopy.identity}</th><th>${pdfCopy.signature}</th></tr></thead><tbody>${rows}${emptyRows}</tbody></table><div class="signatures"><div>${pdfCopy.leadSignature}</div><div>${pdfCopy.sweepSignature}</div></div><footer class="foot"><span>${pdfCopy.footer}</span><span>${pdfCopy.created}: ${new Intl.DateTimeFormat(pdfCopy.locale,{dateStyle:"long",timeStyle:"short"}).format(new Date())}</span></footer></main></body></html>`);
-  };
   const pendingRequests=requests.filter(item=>item.status==="pending");
-  const eventName=activeEvent?.name||"Etkinlik";
-  const eventDate=activeEvent?.date||"18 Ağustos 2026";
-  const capacityLimit=Math.max(0,Number(activeEvent?.capacity)||0);
-  const approvedParticipants=activeEvent?approvedEventParticipants(activeEvent):[];
-  const joiningParticipants=activeEvent?eventParticipantResponses(activeEvent).filter(item=>item.status==="joining"&&!item.approved):[];
-  const thinkingParticipants=activeEvent?eventParticipantResponses(activeEvent).filter(item=>item.status==="thinking"):[];
-  const capacityFull=Boolean(activeEvent&&approvedParticipants.length>=capacityLimit);
-  const visibleParticipants=activeEvent?eventParticipantResponses(activeEvent).filter(item=>item.status==="joining"||item.status==="thinking").sort((a,b)=>a.status===b.status?Number(b.approved)-Number(a.approved):a.status==="joining"?-1:1):[];
-  const readHealth=(name:string)=>{try{return JSON.parse(appStorage.getItem(`patikayolcusu-health:${eventName}:${name}`)||"null") as HealthInfo|null}catch{return null}};
-  const prepareConfirmation=()=>{const next:AttendanceConfirmation={eventName,eventDate,sentAt:new Date().toISOString(),status:"pending"};appStorage.setItem("patikayolcusu-attendance-confirmation",JSON.stringify(next));window.dispatchEvent(new Event("patikayolcusu-attendance-confirmation-updated"));setConfirmationPrepared(true);notify(`26 katılımcıya “${eventName}” teyidi gönderildi`)};
   return <div className="page"><div className="title-row"><div><p className="eyebrow">KULÜP ÜYELİK BAŞVURULARI</p><h1>Onay bekleyen üyeler</h1><p className="muted">Bu kişiler bir yürüyüşe değil, kulübünüze üye olmak için başvurdu. Başvuruyu doğrudan onaylayabilir veya reddedebilirsiniz.</p></div><span className="capacity" key={`pending-capacity-${pendingRequests.length}`}>{pendingRequests.length} bekliyor</span></div>
   <div className="member-request-list">{pendingRequests.length===0?<div className="member-empty"><span>✓</span><h3>Bekleyen talep kalmadı</h3><p>Tüm kulüp üyelik başvuruları değerlendirildi.</p></div>:pendingRequests.map(request=><article key={request.id}><div className="member-avatar">{request.name.split(" ").map(x=>x[0]).join("")}</div><div className="member-info"><strong>{request.name}</strong><small>{request.email||request.phone} · {new Intl.DateTimeFormat("tr-TR",{dateStyle:"short"}).format(new Date(request.requestedAt))}</small><span>Kulüp üyelik başvurusu</span></div><div className="member-actions"><button className="reject" disabled={membershipBusy} onClick={()=>void decideRequest(request,"rejected")}>Reddet</button><button className="approve" disabled={membershipBusy} onClick={()=>void decideRequest(request,"approved")}>Üyeliği Onayla</button></div></article>)}</div>
   </div> }
@@ -2055,6 +2386,9 @@ function LiveMap({eventOverride,guideAssignment,active:activeProp,onGoHome,onSta
   const guideView=guideAssignment!==null&&!soloWalk;
   const participantOnly=!guideView;
   const canManageLive=guideAssignment==="Ana Rehber"&&!soloWalk;
+  const notifyRef=useRef(notify); notifyRef.current=notify;
+  const soloWalkRef=useRef(soloWalk); soloWalkRef.current=soloWalk;
+  const playLiveNavigationAlertRef=useRef<()=>void>(()=>{});
   const canChangeOffRouteLimit=canManageLive;
   const [offRouteLimit,setOffRouteLimit]=useState<LiveInterval>(20);
   const [offRouteSettingsOpen,setOffRouteSettingsOpen]=useState(false);
@@ -2084,13 +2418,15 @@ function LiveMap({eventOverride,guideAssignment,active:activeProp,onGoHome,onSta
   const [mapLayer,setMapLayer]=useState<MapLayer>("satellite");
   const [liveLayerMenuOpen,setLiveLayerMenuOpen]=useState(false);
   const [routePhotos,setRoutePhotos]=useState<RoutePhoto[]>([]);
-  const photosForMap=canManageLive?routePhotos:routePhotos.filter(photo=>photo.ownerId===photoOwnerId||(!photo.ownerId&&photo.guideName===participantName));
   const [routePhotosVisible,setRoutePhotosVisible]=useState(true);
   const [selectedRoutePhoto,setSelectedRoutePhoto]=useState<RoutePhoto|null>(null);
   const [photoSaving,setPhotoSaving]=useState(false);
   const [mapZoom,setMapZoom]=useState(1);
   const [mapRecenterToken,setMapRecenterToken]=useState(0);
   const [liveEvent,setLiveEvent]=useState<ManagedEvent|null>(null);
+  const liveEventRef=useRef(liveEvent); liveEventRef.current=liveEvent;
+  const eventRoutePhotos=routePhotos.filter(photo=>liveEvent?.id!==undefined&&(photo.eventId===liveEvent.id||(photo.eventId===undefined&&Boolean(liveEvent.name)&&photo.routeName===liveEvent.name)));
+  const photosForMap=canManageLive?eventRoutePhotos:eventRoutePhotos.filter(photo=>photo.ownerId===photoOwnerId||(!photo.ownerId&&photo.guideName===participantName));
   const [selectedPerson,setSelectedPerson]=useState<{name:string;role:string;photo?:string}|null>(null);
   const [routeStartedAt,setRouteStartedAt]=useState(0);
   const [liveClock,setLiveClock]=useState(()=>Date.now());
@@ -2147,7 +2483,7 @@ function LiveMap({eventOverride,guideAssignment,active:activeProp,onGoHome,onSta
   },[]);
   useEffect(()=>{const refreshLiveEvent=()=>{if(eventOverride){setLiveEvent({...eventOverride,routePoints:safeRoutePoints(eventOverride.routePoints)});return}try{const events:ManagedEvent[]=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]");const selectedId=Number(appStorage.getItem("patikayolcusu-selected-live-event-id"));const activeId=Number(appStorage.getItem("patikayolcusu-active-event-id"));const today=new Date();const todayKey=`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}-${String(today.getDate()).padStart(2,"0")}`;const selectedPersonal=events.find(event=>event.id===selectedId&&(event.point==="Kişisel rota"||event.id<=-1_000_000_000));const available=events.filter(event=>event.published&&!event.cancelledAt&&!event.completedAt);const selected=available.find(event=>event.id===selectedId);const activeStored=available.find(event=>event.id===activeId);const todays=available.filter(event=>event.rawDate===todayKey).sort((a,b)=>(a.time||"").localeCompare(b.time||""));const resolved=selectedPersonal||(activeStored?.rawDate===todayKey?activeStored:null)||(selected?.rawDate===todayKey?selected:null)||todays.find(event=>event.leadGuide===currentProfileName())||todays[0]||selected||activeStored||null;setLiveEvent(resolved?{...resolved,routePoints:safeRoutePoints(resolved.routePoints)}:null);if(resolved&&resolved.rawDate===todayKey)appStorage.setItem("patikayolcusu-selected-live-event-id",String(resolved.id))}catch{setLiveEvent(null)}};refreshLiveEvent();window.addEventListener("patikayolcusu-events-updated",refreshLiveEvent);window.addEventListener("storage",refreshLiveEvent);return()=>{window.removeEventListener("patikayolcusu-events-updated",refreshLiveEvent);window.removeEventListener("storage",refreshLiveEvent)}},[eventOverride]);
   useEffect(()=>{
-    const event=liveEvent;
+    const event=liveEventRef.current;
     const assignedSweep=guideAssignment==="Artçı Rehber";
     if(!event||event.id<=0||(!participantOnly&&!assignedSweep)||soloWalk||active||!eventIsToday)return;
     let stopped=false;
@@ -2190,8 +2526,11 @@ function LiveMap({eventOverride,guideAssignment,active:activeProp,onGoHome,onSta
   useEffect(()=>{
     setMapLayer("satellite");
     try{appStorage.setItem("patikayolcusu-map-layer","satellite")}catch{}
-    try{const photos=JSON.parse(appStorage.getItem("patikayolcusu-live-route-photos")||"[]");if(Array.isArray(photos))setRoutePhotos(photos.filter(photo=>photo&&typeof photo==="object"&&typeof photo.id==="string"&&typeof photo.ownerId!=="object"))}catch{setRoutePhotos([])}
+    const loadPhotos=()=>{setRoutePhotos(readRoutePhotoCache().filter(photo=>photo&&typeof photo.id==="string"&&typeof photo.ownerId!=="object"));};
+    loadPhotos();
     setRoutePhotosVisible(appStorage.getItem("patikayolcusu-route-photos-visible")!=="false");
+    window.addEventListener("patikayolcusu-route-photos-updated",loadPhotos);
+    return()=>window.removeEventListener("patikayolcusu-route-photos-updated",loadPhotos);
   },[]);
   useEffect(()=>{
     const eventId=liveEvent?.id;
@@ -2222,7 +2561,7 @@ function LiveMap({eventOverride,guideAssignment,active:activeProp,onGoHome,onSta
       setLocationError(false);
     },()=>setLocationError(true),{enableHighAccuracy:true,timeout:12000,maximumAge:10000});
   },[language,foregroundTick]);
-  useEffect(()=>{const refreshGeneratedRoute=()=>{try{const value=JSON.parse(appStorage.getItem(liveGeneratedRouteKey)||"null");setGeneratedRoutePoints(value&&liveEvent&&value.eventId===liveEvent.id?safeRoutePoints(value.points):[])}catch{setGeneratedRoutePoints([])}};refreshGeneratedRoute();window.addEventListener("storage",refreshGeneratedRoute);window.addEventListener("patikayolcusu-live-route-updated",refreshGeneratedRoute);return()=>{window.removeEventListener("storage",refreshGeneratedRoute);window.removeEventListener("patikayolcusu-live-route-updated",refreshGeneratedRoute)}},[liveEvent?.id]);
+  useEffect(()=>{const refreshGeneratedRoute=()=>{try{const value=JSON.parse(appStorage.getItem(liveGeneratedRouteKey)||"null");setGeneratedRoutePoints(value&&value.eventId===liveEvent?.id?safeRoutePoints(value.points):[])}catch{setGeneratedRoutePoints([])}};refreshGeneratedRoute();window.addEventListener("storage",refreshGeneratedRoute);window.addEventListener("patikayolcusu-live-route-updated",refreshGeneratedRoute);return()=>{window.removeEventListener("storage",refreshGeneratedRoute);window.removeEventListener("patikayolcusu-live-route-updated",refreshGeneratedRoute)}},[liveEvent?.id]);
   useEffect(()=>{setSharedRoutePoints([]);lastRouteTrackSentAtRef.current=0},[liveEvent?.id]);
   useEffect(()=>{
     if(active){const stats=readLiveWalkStats();const storedStartedAt=Number(appStorage.getItem("patikayolcusu-route-started-at"));const startedAt=storedStartedAt>0?storedStartedAt:stats?.startedAt||Date.now();if(!storedStartedAt)try{appStorage.setItem("patikayolcusu-route-started-at",String(startedAt))}catch{}setRouteStartedAt(startedAt);setLiveClock(Date.now());setLiveStats(stats)}
@@ -2278,8 +2617,8 @@ function LiveMap({eventOverride,guideAssignment,active:activeProp,onGoHome,onSta
     const eventId=liveEvent?.id;
     if(!active||!eventId||eventId<=0){setLiveWalkers([]);return}
     let stopped=false;let unavailable=false;let accessDeniedReported=false;let lastSharedPhoto:string|undefined;
-    const reportAccessDenied=()=>{if(accessDeniedReported||stopped)return;accessDeniedReported=true;notify("Canlı konum sunucu tarafından reddedildi · Artçı atamasını veya katılım onayını kontrol edin.")};
-    const reportMissingEvent=()=>{if(unavailable||stopped)return;unavailable=true;setLiveWalkers([]);if(!canManageLive&&!soloWalk){appStorage.removeItem("patikayolcusu-walk-active");appStorage.removeItem("patikayolcusu-active-event-id");setStoredWalkActive(false);void stopConnectTrailBackgroundTracking();window.dispatchEvent(new Event("patikayolcusu-walk-state-updated"))}notify("Etkinlik sunucuda canlı görünmüyor · Bu cihazdaki canlı paylaşım durduruldu.")};
+    const reportAccessDenied=()=>{if(accessDeniedReported||stopped)return;accessDeniedReported=true;notifyRef.current("Canlı konum sunucu tarafından reddedildi · Artçı atamasını veya katılım onayını kontrol edin.")};
+    const reportMissingEvent=()=>{if(unavailable||stopped)return;unavailable=true;setLiveWalkers([]);if(!canManageLive&&!soloWalkRef.current){appStorage.removeItem("patikayolcusu-walk-active");appStorage.removeItem("patikayolcusu-active-event-id");setStoredWalkActive(false);void stopConnectTrailBackgroundTracking();window.dispatchEvent(new Event("patikayolcusu-walk-state-updated"))}notifyRef.current("Etkinlik sunucuda canlı görünmüyor · Bu cihazdaki canlı paylaşım durduruldu.")};
     const publish=async()=>{const point=latestLocationRef.current;if(!point||stopped||unavailable)return;const photo=avatarThumbnailRef.current;const body:{eventId:number;name:string;lat:number;lon:number;photo?:string|null;routePoints?:RoutePoint[];trackStartedAt?:number}={eventId,name:participantNameRef.current,lat:point.lat,lon:point.lon};if(avatarThumbnailReadyRef.current&&lastSharedPhoto!==photo)body.photo=photo||null;const trackStats=canManageLive?readLiveWalkStats():null;let generatedPoints:RoutePoint[]=[];if(canManageLive)try{const saved=JSON.parse(appStorage.getItem(liveGeneratedRouteKey)||"null") as {eventId?:number;points?:unknown}|null;if(saved?.eventId===eventId)generatedPoints=safeRoutePoints(saved.points)}catch{}const guidePoints=trackStats?.eventId===eventId&&trackStats.points.length>1?safeRoutePoints(trackStats.points):generatedPoints;if(canManageLive&&guidePoints.length>1&&Date.now()-lastRouteTrackSentAtRef.current>=dataSendInterval*1000){body.routePoints=compactLiveRoutePoints(guidePoints);body.trackStartedAt=trackStats?.eventId===eventId?trackStats.startedAt:Number(appStorage.getItem("patikayolcusu-route-started-at"))||Date.now()}try{const response=await apiFetch("/api/live-walkers",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});if(response.status===404){reportMissingEvent();return}if(response.status===403){reportAccessDenied();return}if(response.ok){if(Object.hasOwn(body,"photo"))lastSharedPhoto=photo;if(body.routePoints)lastRouteTrackSentAtRef.current=Date.now()}}catch{}};
     const refresh=async()=>{if(stopped||unavailable)return;try{const response=await apiFetch("/api/live-walkers?eventId="+eventId);if(response.status===404){reportMissingEvent();return}if(response.status===403){reportAccessDenied();return}if(!response.ok)return;const walkers=await response.json() as LiveWalker[];if(stopped||!Array.isArray(walkers))return;setLiveWalkers(current=>walkers.filter(walker=>walker&&typeof walker.name==="string"&&Number.isFinite(walker.lat)&&Number.isFinite(walker.lon)).map(walker=>{const prior=current.find(item=>item.userId===walker.userId);const moved=prior?personalRoutePointDistanceMeters({lat:prior.lat,lon:prior.lon},{lat:walker.lat,lon:walker.lon}):0;return {...walker,heading:prior&&moved>=5?personalRouteBearing({lat:prior.lat,lon:prior.lon},{lat:walker.lat,lon:walker.lon}):prior?.heading}}));const validAvatarIds=new Set(walkers.filter(walker=>walker&&typeof walker.name==="string"&&Number.isFinite(walker.lat)&&Number.isFinite(walker.lon)&&walker.hasAvatar&&!walker.self).map(walker=>walker.userId));for(const [avatarUserId,cached] of Object.entries(walkerAvatarCacheRef.current)){if(validAvatarIds.has(avatarUserId))continue;URL.revokeObjectURL(cached.url);delete walkerAvatarCacheRef.current[avatarUserId];setWalkerAvatars(current=>{if(!(avatarUserId in current))return current;const next={...current};delete next[avatarUserId];return next})}for(const walker of walkers.filter(walker=>walker&&typeof walker.name==="string"&&Number.isFinite(walker.lat)&&Number.isFinite(walker.lon))){if(walker.self||!walker.hasAvatar)continue;const cached=walkerAvatarCacheRef.current[walker.userId];if(cached&&Date.now()-cached.fetchedAt<60_000)continue;const avatarResponse=await apiFetch("/api/live-walkers?eventId="+eventId+"&avatar="+encodeURIComponent(walker.userId));if(!avatarResponse.ok||stopped)continue;const url=URL.createObjectURL(await avatarResponse.blob());if(stopped){URL.revokeObjectURL(url);return}if(cached)URL.revokeObjectURL(cached.url);walkerAvatarCacheRef.current[walker.userId]={url,fetchedAt:Date.now()};setWalkerAvatars(current=>({...current,[walker.userId]:url}))}}catch{}};
     void publish().then(refresh);
@@ -2326,24 +2665,22 @@ function LiveMap({eventOverride,guideAssignment,active:activeProp,onGoHome,onSta
           if(seenSafetyAlertIdsRef.current.has(alert.id))continue;
           seenSafetyAlertIdsRef.current.add(alert.id);
           hasNewAlert=true;
-          notify(alert.kind==="sos"?`SOS · ${alert.name} yardım istiyor`:`Rota uyarısı · ${alert.name} rotadan ${Math.round(alert.distanceM||0)} m uzaklaştı`);
+          notifyRef.current(alert.kind==="sos"?`SOS · ${alert.name} yardım istiyor`:`Rota uyarısı · ${alert.name} rotadan ${Math.round(alert.distanceM||0)} m uzaklaştı`);
         }
         if(!alerts.length){safetyAlarmSoundAtRef.current=0;return}
         const now=Date.now();
         if(hasNewAlert||now-safetyAlarmSoundAtRef.current>=15_000){
           safetyAlarmSoundAtRef.current=now;
-          playLiveNavigationAlert();
+          playLiveNavigationAlertRef.current();
         }
       }catch{}
     };
     void refreshAlerts();
     const timer=window.setInterval(()=>void refreshAlerts(),5_000);
     return()=>{stopped=true;window.clearInterval(timer)};
-  },[active,canManageLive,liveEvent?.id,notify]);
+  },[active,canManageLive,liveEvent?.id]);
   useEffect(()=>()=>{Object.values(walkerAvatarCacheRef.current).forEach(avatar=>URL.revokeObjectURL(avatar.url))},[]);
   const initials=(name:string)=>name.split(" ").map(part=>part[0]).join("").slice(0,2).toLocaleUpperCase("tr-TR");
-  const leadGuide={photo:"",identity:""};
-  const sweepGuide={photo:"",identity:""};
   const saveLiveSettings=(next:LiveSettings)=>{
     liveSettingsRef.current=next;setOffRouteLimit(next.offRouteLimit);setDataSendInterval(next.dataSendInterval);
     appStorage.setItem("patikayolcusu-off-route-limit",String(next.offRouteLimit));
@@ -2368,6 +2705,7 @@ function LiveMap({eventOverride,guideAssignment,active:activeProp,onGoHome,onSta
   const chooseMapLayer=(layer:MapLayer)=>{setMapLayer(layer);appStorage.setItem("patikayolcusu-map-layer",layer)};
   const unlockLiveAudio=()=>{try{const AudioContextClass=window.AudioContext||(window as typeof window&{webkitAudioContext:typeof AudioContext}).webkitAudioContext;if(!liveAudioContextRef.current)liveAudioContextRef.current=new AudioContextClass();if(liveAudioContextRef.current.state==="suspended")void liveAudioContextRef.current.resume()}catch{/* Ses desteklenmese de titreşim ve görsel uyarı çalışır. */}};
   const playLiveNavigationAlert=()=>{try{unlockLiveAudio();const context=liveAudioContextRef.current;if(!context)return;const start=context.currentTime+.02;[0,.22,.44].forEach((delay,index)=>{const oscillator=context.createOscillator();const gain=context.createGain();oscillator.type="square";oscillator.frequency.value=index===1?660:880;gain.gain.setValueAtTime(.0001,start+delay);gain.gain.exponentialRampToValueAtTime(.22,start+delay+.02);gain.gain.exponentialRampToValueAtTime(.0001,start+delay+.18);oscillator.connect(gain);gain.connect(context.destination);oscillator.start(start+delay);oscillator.stop(start+delay+.2)});if(typeof navigator.vibrate==="function")navigator.vibrate([250,100,250,100,350])}catch{}};
+  playLiveNavigationAlertRef.current=playLiveNavigationAlert;
   useEffect(()=>{
     if(!active)return;
     const unlock=()=>unlockLiveAudio();
@@ -2390,21 +2728,25 @@ function LiveMap({eventOverride,guideAssignment,active:activeProp,onGoHome,onSta
     try{
       const position=await new Promise<GeolocationPosition>((resolve,reject)=>{if(!navigator.geolocation){reject(new Error("gps"));return}navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:true,timeout:10000,maximumAge:0})});
       const dataUrl=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(new Error("read"));reader.onload=()=>{const image=new Image();image.onerror=()=>reject(new Error("image"));image.onload=()=>{const scale=Math.min(1,1080/Math.max(image.width,image.height));const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));canvas.getContext("2d")?.drawImage(image,0,0,canvas.width,canvas.height);resolve(canvas.toDataURL("image/jpeg",.78))};image.src=String(reader.result||"")};reader.readAsDataURL(file)});
-      const routePositions=[[22,76],[34,65],[47,55],[58,45],[70,34],[81,23]];const marker=routePositions[routePhotos.length%routePositions.length];
-      const photo:RoutePhoto={id:`route-photo-${Date.now()}`,dataUrl,routeName,eventId:liveEvent?.id,capturedAt:new Date().toISOString(),latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:Math.round(position.coords.accuracy),altitude:position.coords.altitude===null?null:Math.round(position.coords.altitude),guideName:participantName,ownerId:photoOwnerId,ownerName:participantName,ownerRole:photoOwnerRole,syncStatus:navigator.onLine?"synced":"pending",x:marker[0],y:marker[1]};
-      const next=[...routePhotos,photo];setRoutePhotos(next);appStorage.setItem("patikayolcusu-live-route-photos",JSON.stringify(next));window.dispatchEvent(new Event("patikayolcusu-route-photos-updated"));setRoutePhotosVisible(true);appStorage.setItem("patikayolcusu-route-photos-visible","true");notify(navigator.onLine?"Fotoğraf koordinatıyla rotaya kaydedildi":"Fotoğraf koordinatıyla cihazda kaydedildi · Bağlantı gelince gönderilecek");
+      const routePositions=[[22,76],[34,65],[47,55],[58,45],[70,34],[81,23]];const marker=routePositions[eventRoutePhotos.length%routePositions.length];
+      const photo:RoutePhoto={id:`route-photo-${Date.now()}`,dataUrl,routeName,eventId:liveEvent?.id,capturedAt:new Date().toISOString(),latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:Math.round(position.coords.accuracy),altitude:position.coords.altitude===null?null:Math.round(position.coords.altitude),guideName:participantName,ownerId:photoOwnerId,ownerName:participantName,ownerRole:photoOwnerRole,syncStatus:"pending",x:marker[0],y:marker[1]};
+      const next=[...routePhotos,photo];setRoutePhotos(next);writeRoutePhotoCache(next);setRoutePhotosVisible(true);appStorage.setItem("patikayolcusu-route-photos-visible","true");
+      const uploaded=await uploadRoutePhotoToServer(photo);
+      if(uploaded){setRoutePhotos(current=>{const replaced=current.map(item=>item.id===photo.id?uploaded:item);writeRoutePhotoCache(replaced);return replaced});setSelectedRoutePhoto(current=>current?.id===photo.id?uploaded:current);notify("Fotoğraf koordinatıyla rotaya kaydedildi")}
+      else notify("Fotoğraf koordinatıyla cihazda kaydedildi · Bağlantı gelince gönderilecek");
     }catch{notify("Konum alınamadı · GPS iznini açıp fotoğrafı yeniden çekin")}finally{setPhotoSaving(false);clearLiveCameraReturn();if(cameraInputRef.current)cameraInputRef.current.value=""}
   };
-  const deleteRoutePhoto=(photo:RoutePhoto)=>{const next=routePhotos.filter(item=>item.id!==photo.id);setRoutePhotos(next);appStorage.setItem("patikayolcusu-live-route-photos",JSON.stringify(next));window.dispatchEvent(new Event("patikayolcusu-route-photos-updated"));setSelectedRoutePhoto(null);notify("Rota fotoğrafı silindi")};
+  const deleteRoutePhoto=async(photo:RoutePhoto)=>{if(photo.key){try{const response=await apiFetch("/api/route-photos",{method:"DELETE",headers:{"content-type":"application/json"},body:JSON.stringify({key:photo.key})});if(!response.ok)throw new Error()}catch{notify("Rota fotoğrafı sunucudan silinemedi · Bağlantıyı kontrol edin");return}}const next=readRoutePhotoCache().filter(item=>item.id!==photo.id);setRoutePhotos(current=>current.filter(item=>item.id!==photo.id));writeRoutePhotoCache(next);setSelectedRoutePhoto(null);notify("Rota fotoğrafı silindi")};
   const changeMapZoom=(change:number)=>setMapZoom(current=>Math.min(2.5,Math.max(1,Number((current+change).toFixed(1)))));
   const centerMap=()=>{setMapZoom(1);setMapRecenterToken(value=>value+1);notify("Harita konumunuza merkezlendi")};
   const mapLayers:{id:MapLayer;icon:string;label:string}[]=[{id:"standard",icon:"▦",label:"Harita"},{id:"satellite",icon:"◉",label:"Uydu"},{id:"terrain",icon:"⌁",label:"Topografya"}];
   const eventLiveStats=matchingLiveStats(liveStats,liveEvent?.id);
-  const walkedMapPoints=useMemo(()=>active&&eventLiveStats?liveRouteDisplayPoints(eventLiveStats.points):[],[active,eventLiveStats?.points]);
+  const eventLivePoints=eventLiveStats?.points;
+  const walkedMapPoints=active&&eventLivePoints?liveRouteDisplayPoints(eventLivePoints):[];
   const hasPlannedLiveRoute=Boolean(liveEvent?.routePoints&&liveEvent.routePoints.length>1);
   const actualWalkedRoute=canManageLive?generatedRoutePoints:sharedRoutePoints.length?sharedRoutePoints:soloWalk?walkedMapPoints:[];
   const routePointsForMap=selectLiveRouteForViewer({plannedRoute:liveEvent?.routePoints||[],guideRoute:canManageLive?generatedRoutePoints:sharedRoutePoints,ownRoute:walkedMapPoints,isAssignedGuide:canManageLive,soloWalk});
-  const liveMapPoints=useMemo(()=>liveRouteDisplayPoints(routePointsForMap),[routePointsForMap]);
+  const liveMapPoints=liveRouteDisplayPoints(routePointsForMap);
   const liveMapPointsRef=useRef<RoutePoint[]>(liveMapPoints);
   liveMapPointsRef.current=liveMapPoints;
   const walkedMapOverlay=hasPlannedLiveRoute&&actualWalkedRoute.length>1?actualWalkedRoute:[];
@@ -2418,9 +2760,9 @@ function LiveMap({eventOverride,guideAssignment,active:activeProp,onGoHome,onSta
     if(!active){if(liveNavigationWatchRef.current!==null&&navigator.geolocation)navigator.geolocation.clearWatch(liveNavigationWatchRef.current);liveNavigationWatchRef.current=null;setLiveNavigationPosition(null);setLiveNavigationHeading(null);liveCompassUpdatedAtRef.current=0;liveNavigationHeadingRef.current=null;lastLiveHeadingPointRef.current=null;setLiveNavigationBearing(null);setLiveNavigationStatus(null);liveNavigationConnectedToRouteRef.current=false;return}
     setMapZoom(1.05);setLiveNavigationStatus(!canCheckLiveRoute?{kind:"saving",message:language==="en"?"Saving":"Kaydediliyor"}:{kind:"ready",message:language==="en"?"Live tracking records from your location; follow the nearest route point":"Canlı kayıt bulunduğunuz yerden başlıyor · En yakın rota noktasına yönelin"});
     if(!navigator.geolocation){setLiveNavigationStatus({kind:"warning",message:language==="en"?"Location is unavailable on this device":"Bu cihazda konum kullanılamıyor"});return}
-    liveNavigationWatchRef.current=navigator.geolocation.watchPosition(position=>{const current={lat:position.coords.latitude,lon:position.coords.longitude,ele:position.coords.altitude===null?undefined:position.coords.altitude};setLiveNavigationPosition(current);setCurrentMapPosition(current);const sampleAt=Number(position.timestamp)||Date.now();const next=appendBackgroundLivePoint(liveEvent?.id||0,current,sampleAt,position.coords.accuracy,position.coords.speed,position.coords.altitudeAccuracy ?? undefined);if(next&&next.eventId===liveEvent?.id){const updatedAt=Date.now();if(updatedAt-liveStatsRenderedAtRef.current>=2500){setLiveStats(next);liveStatsRenderedAtRef.current=updatedAt}if(canManageLive&&updatedAt-generatedRouteRenderedAtRef.current>=4000){appStorage.setItem(liveGeneratedRouteKey,JSON.stringify({eventId:liveEvent?.id,points:next.points}));setGeneratedRoutePoints(next.points);generatedRouteRenderedAtRef.current=updatedAt;window.dispatchEvent(new Event("patikayolcusu-live-route-updated"))}}const gpsHeading=typeof position.coords.heading==="number"&&Number.isFinite(position.coords.heading)?position.coords.heading:null;const lastHeadingPoint=lastLiveHeadingPointRef.current;const moved=lastHeadingPoint?personalRoutePointDistanceMeters(lastHeadingPoint,current):0;const movementHeading=lastHeadingPoint&&moved>=12?personalRouteBearing(lastHeadingPoint,current):null;if(!lastHeadingPoint||moved>=12)lastLiveHeadingPointRef.current=current;const compassRecent=Date.now()-liveCompassUpdatedAtRef.current<1500;const mapHeading=compassRecent?null:((position.coords.speed??0)>=.8?gpsHeading:null)??movementHeading;if(mapHeading!==null){liveNavigationHeadingRef.current=mapHeading;setLiveNavigationHeading(mapHeading)}if(!canCheckLiveRoute){setLiveNavigationStatus({kind:"saving",message:language==="en"?"Saving":"Kaydediliyor"});return}if(!liveSettingsLoadedRef.current){setLiveNavigationStatus({kind:"start",message:language==="en"?"Loading guide safety settings…":"Rehberin güvenlik ayarları alınıyor…"});return}if(!Number.isFinite(position.coords.accuracy)||position.coords.accuracy>80){setLiveNavigationStatus({kind:"start",message:language==="en"?"GPS accuracy is too low to check the route boundary":"GPS hassasiyeti düşük · Rota sınırı alarmı için konum bekleniyor"});return}const routePoints=liveMapPointsRef.current;if(routePoints.length<2)return;const nearest=personalRouteNearestPoint(current,routePoints);const targetIndex=Math.min(routePoints.length-1,Math.max(1,nearest.index+1));const routeTarget=liveNavigationConnectedToRouteRef.current?routePoints[targetIndex]:routePoints[nearest.index];const bearing=personalRouteBearing(current,routeTarget);setLiveNavigationBearing(bearing);const now=Date.now();const warn=(kind:"warning"|"wrong",message:string)=>{setLiveNavigationStatus({kind,message});if(now-liveNavigationAlertRef.current>30000){liveNavigationAlertRef.current=now;playLiveNavigationAlert()}};if(!liveNavigationConnectedToRouteRef.current&&nearest.distance<=30){liveNavigationConnectedToRouteRef.current=true;setLiveNavigationStatus({kind:"ready",message:language==="en"?"On route · Follow the arrow":"Rotaya bağlandınız · Oku takip edin"})}if(!liveNavigationConnectedToRouteRef.current){setLiveNavigationStatus({kind:"start",message:language==="en"?`${Math.round(nearest.distance)} m to the nearest point on the route · GPS recording continues`:`Rota üzerindeki en yakın noktaya ${Math.round(nearest.distance)} m · GPS kaydı sürüyor`});return}if(isOffRoute(nearest.distance,position.coords.accuracy,offRouteLimitRef.current)){warn("warning",language==="en"?`You are ${Math.round(nearest.distance)} metres off the route.`:`Rotadan ${Math.round(nearest.distance)} metre saptınız.`);if(!guideView&&!soloWalk&&liveEvent?.id&&Date.now()-offRouteReportAtRef.current>=60_000){offRouteReportAtRef.current=Date.now();void apiFetch("/api/live-walkers",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"off-route",eventId:liveEvent.id,name:participantNameRef.current,lat:current.lat,lon:current.lon,distanceM:Math.round(nearest.distance)})}).then(response=>{if(!response.ok)notify("Rota dışı uyarısı rehbere iletilemedi · Bağlantıyı kontrol edin")}).catch(()=>notify("Rota dışı uyarısı rehbere iletilemedi · Bağlantıyı kontrol edin"))}return}const heading=gpsHeading??liveNavigationHeadingRef.current;if((position.coords.speed??0)>.6&&heading!==null&&personalRouteHeadingDifference(bearing,heading)>105){warn("wrong",language==="en"?"Wrong direction.":"Yanlış yöndesiniz.");return}setLiveNavigationStatus({kind:"ready",message:language==="en"?"On route · Follow the arrow":"Rotadasınız · Oku takip edin"})},()=>setLiveNavigationStatus({kind:"warning",message:language==="en"?"Location could not be obtained. Check GPS permission.":"Konum alınamadı. GPS iznini kontrol edin."}),{enableHighAccuracy:true,maximumAge:2500,timeout:15000});
+    liveNavigationWatchRef.current=navigator.geolocation.watchPosition(position=>{const current={lat:position.coords.latitude,lon:position.coords.longitude,ele:position.coords.altitude===null?undefined:position.coords.altitude};setLiveNavigationPosition(current);setCurrentMapPosition(current);const sampleAt=Number(position.timestamp)||Date.now();const next=appendBackgroundLivePoint(liveEvent?.id||0,current,sampleAt,position.coords.accuracy,position.coords.speed,position.coords.altitudeAccuracy ?? undefined);if(next&&next.eventId===liveEvent?.id){const updatedAt=Date.now();if(updatedAt-liveStatsRenderedAtRef.current>=2500){setLiveStats(next);liveStatsRenderedAtRef.current=updatedAt}if(canManageLive&&updatedAt-generatedRouteRenderedAtRef.current>=4000){appStorage.setItem(liveGeneratedRouteKey,JSON.stringify({eventId:liveEvent?.id,points:next.points}));setGeneratedRoutePoints(next.points);generatedRouteRenderedAtRef.current=updatedAt;window.dispatchEvent(new Event("patikayolcusu-live-route-updated"))}}const gpsHeading=typeof position.coords.heading==="number"&&Number.isFinite(position.coords.heading)?position.coords.heading:null;const lastHeadingPoint=lastLiveHeadingPointRef.current;const moved=lastHeadingPoint?personalRoutePointDistanceMeters(lastHeadingPoint,current):0;const movementHeading=lastHeadingPoint&&moved>=12?personalRouteBearing(lastHeadingPoint,current):null;if(!lastHeadingPoint||moved>=12)lastLiveHeadingPointRef.current=current;const compassRecent=Date.now()-liveCompassUpdatedAtRef.current<1500;const mapHeading=compassRecent?null:((position.coords.speed??0)>=.8?gpsHeading:null)??movementHeading;if(mapHeading!==null){liveNavigationHeadingRef.current=mapHeading;setLiveNavigationHeading(mapHeading)}if(!canCheckLiveRoute){setLiveNavigationStatus({kind:"saving",message:language==="en"?"Saving":"Kaydediliyor"});return}if(!liveSettingsLoadedRef.current){setLiveNavigationStatus({kind:"start",message:language==="en"?"Loading guide safety settings…":"Rehberin güvenlik ayarları alınıyor…"});return}if(!Number.isFinite(position.coords.accuracy)||position.coords.accuracy>80){setLiveNavigationStatus({kind:"start",message:language==="en"?"GPS accuracy is too low to check the route boundary":"GPS hassasiyeti düşük · Rota sınırı alarmı için konum bekleniyor"});return}const routePoints=liveMapPointsRef.current;if(routePoints.length<2)return;const nearest=personalRouteNearestPoint(current,routePoints);const targetIndex=Math.min(routePoints.length-1,Math.max(1,nearest.index+1));const routeTarget=liveNavigationConnectedToRouteRef.current?routePoints[targetIndex]:routePoints[nearest.index];const bearing=personalRouteBearing(current,routeTarget);setLiveNavigationBearing(bearing);const now=Date.now();const warn=(kind:"warning"|"wrong",message:string)=>{setLiveNavigationStatus({kind,message});if(now-liveNavigationAlertRef.current>30000){liveNavigationAlertRef.current=now;playLiveNavigationAlertRef.current()}};if(!liveNavigationConnectedToRouteRef.current&&nearest.distance<=30){liveNavigationConnectedToRouteRef.current=true;setLiveNavigationStatus({kind:"ready",message:language==="en"?"On route · Follow the arrow":"Rotaya bağlandınız · Oku takip edin"})}if(!liveNavigationConnectedToRouteRef.current){setLiveNavigationStatus({kind:"start",message:language==="en"?`${Math.round(nearest.distance)} m to the nearest point on the route · GPS recording continues`:`Rota üzerindeki en yakın noktaya ${Math.round(nearest.distance)} m · GPS kaydı sürüyor`});return}if(isOffRoute(nearest.distance,position.coords.accuracy,offRouteLimitRef.current)){warn("warning",language==="en"?`You are ${Math.round(nearest.distance)} metres off the route.`:`Rotadan ${Math.round(nearest.distance)} metre saptınız.`);if(!guideView&&!soloWalk&&liveEvent?.id&&Date.now()-offRouteReportAtRef.current>=60_000){offRouteReportAtRef.current=Date.now();void apiFetch("/api/live-walkers",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"off-route",eventId:liveEvent.id,name:participantNameRef.current,lat:current.lat,lon:current.lon,distanceM:Math.round(nearest.distance)})}).then(response=>{if(!response.ok)notifyRef.current("Rota dışı uyarısı rehbere iletilemedi · Bağlantıyı kontrol edin")}).catch(()=>notifyRef.current("Rota dışı uyarısı rehbere iletilemedi · Bağlantıyı kontrol edin"))}return}const heading=gpsHeading??liveNavigationHeadingRef.current;if((position.coords.speed??0)>.6&&heading!==null&&personalRouteHeadingDifference(bearing,heading)>105){warn("wrong",language==="en"?"Wrong direction.":"Yanlış yöndesiniz.");return}setLiveNavigationStatus({kind:"ready",message:language==="en"?"On route · Follow the arrow":"Rotadasınız · Oku takip edin"})},()=>setLiveNavigationStatus({kind:"warning",message:language==="en"?"Location could not be obtained. Check GPS permission.":"Konum alınamadı. GPS iznini kontrol edin."}),{enableHighAccuracy:true,maximumAge:2500,timeout:15000});
     return()=>{if(liveNavigationWatchRef.current!==null)navigator.geolocation.clearWatch(liveNavigationWatchRef.current);liveNavigationWatchRef.current=null}
-  },[active,liveEvent?.id,language,guideView,soloWalk,canCheckLiveRoute,foregroundTick]);
+  },[active,liveEvent?.id,language,guideView,soloWalk,canCheckLiveRoute,foregroundTick,canManageLive]);
   const cancelSosHold=()=>{if(sosHoldTimerRef.current!==null)window.clearTimeout(sosHoldTimerRef.current);sosHoldTimerRef.current=null;setSosHolding(false)};
   const beginSosHold=()=>{
     if(!active||!liveEvent||liveEvent.id<=0||sosSending||sosHoldTimerRef.current!==null)return;
@@ -2538,20 +2880,16 @@ function SavedRouteDetails({route,onClose,onUse,onSave,onStart,participantReport
   </div>
 }
 
-function HealthDetailModal({info,onClose}:{info:HealthInfo;onClose:()=>void}) {
-  return <div className="modal-wrap"><div className="modal health-detail-modal"><div className="modal-icon">✚</div><h2>Acil durum sağlık kartı</h2><p>{info.participantName} · Yalnızca yetkili kullanım</p><div className="health-detail-grid"><div><small>Sağlık durumu</small><strong>{[...info.conditions,info.conditionNote].filter(Boolean).join(", ")||"Belirtilmedi"}</strong></div><div><small>Alerji</small><strong>{[...info.allergies,info.allergyNote].filter(Boolean).join(", ")||"Yok"}</strong></div><div><small>Acil ilaç / yeri</small><strong>{info.medicine||"Belirtilmedi"}{info.medicineLocation?` · ${info.medicineLocation}`:""}</strong></div><div><small>Acil durumda yapılacak</small><strong>{info.emergencyInstruction||"112 aranmalı"}</strong></div><div><small>Acil durum kişisi</small><strong>{info.emergencyContact||"Belirtilmedi"}</strong></div></div><div className="health-access-note">Bu görüntüleme kişi, zaman ve etkinlik bilgisiyle erişim kaydına işlendi.</div><button className="primary" onClick={onClose}>Kapat</button></div></div>
-}
-
-function HealthForm({eventName,participantName,notify,onSaved,onCancel}:{eventName:string;participantName:string;notify:(s:string)=>void;onSaved:()=>void;onCancel:()=>void}) {
+function HealthForm({eventId,eventName,participantName,notify,onSaved,onCancel}:{eventId:number;eventName:string;participantName:string;notify:(s:string)=>void;onSaved:()=>void;onCancel:()=>void}) {
   const key=`patikayolcusu-health:${eventName}:${participantName}`;
   const [hasCondition,setHasCondition]=useState<boolean|null>(null);
   const [conditions,setConditions]=useState<string[]>([]); const [allergies,setAllergies]=useState<string[]>([]);
   const [fields,setFields]=useState({conditionNote:"",allergyNote:"",medicine:"",medicineLocation:"",emergencyInstruction:"",emergencyContact:""});
   const [consentProcess,setConsentProcess]=useState(false); const [consentShare,setConsentShare]=useState(false);
   useEffect(()=>{const previous=document.body.style.overflow;document.body.style.overflow="hidden";const closeOnEscape=(event:KeyboardEvent)=>{if(event.key==="Escape")onCancel()};window.addEventListener("keydown",closeOnEscape);return()=>{document.body.style.overflow=previous;window.removeEventListener("keydown",closeOnEscape)}},[onCancel]);
-  useEffect(()=>{try{const saved=JSON.parse(appStorage.getItem(key)||"null") as HealthInfo|null;if(saved){setHasCondition(saved.hasCondition);setConditions(saved.conditions);setAllergies(saved.allergies);setFields({conditionNote:saved.conditionNote,allergyNote:saved.allergyNote,medicine:saved.medicine,medicineLocation:saved.medicineLocation,emergencyInstruction:saved.emergencyInstruction,emergencyContact:saved.emergencyContact});setConsentProcess(saved.consentProcess);setConsentShare(saved.consentShare)}}catch{}},[key]);
+  useEffect(()=>{let active=true;const apply=(saved:HealthInfo)=>{setHasCondition(saved.hasCondition);setConditions(Array.isArray(saved.conditions)?saved.conditions:[]);setAllergies(Array.isArray(saved.allergies)?saved.allergies:[]);setFields({conditionNote:saved.conditionNote||"",allergyNote:saved.allergyNote||"",medicine:saved.medicine||"",medicineLocation:saved.medicineLocation||"",emergencyInstruction:saved.emergencyInstruction||"",emergencyContact:saved.emergencyContact||""});setConsentProcess(Boolean(saved.consentProcess));setConsentShare(Boolean(saved.consentShare))};let local:HealthInfo|null=null;try{local=JSON.parse(appStorage.getItem(key)||"null") as HealthInfo|null;if(local)apply(local)}catch{}if(eventId>0){void apiFetch(`/api/health-info?eventId=${eventId}`,{cache:"no-store"}).then(async response=>{if(!response.ok)return;const data=await response.json() as {health?:HealthInfo|null};if(!active)return;if(data.health){apply(data.health);try{appStorage.setItem(key,JSON.stringify(data.health))}catch{/* Önbellek yazılamadı. */}return}if(local)void apiFetch("/api/health-info",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({eventId,health:local})}).catch(()=>{})}).catch(()=>{})}return()=>{active=false}},[key,eventId]);
   const toggle=(list:string[],value:string,setter:(next:string[])=>void)=>setter(list.includes(value)?list.filter(x=>x!==value):[...list,value]);
-  const save=()=>{if(hasCondition===null){notify("Lütfen sağlık durumu için Yok veya Var seçin");return}if(hasCondition&&!consentProcess){notify("Sağlık bilgisini kaydetmek için işleme izni gerekli");return}const info:HealthInfo={eventName,participantName,hasCondition,conditions:hasCondition?conditions:[],conditionNote:hasCondition?fields.conditionNote:"",allergies:hasCondition?allergies:[],allergyNote:hasCondition?fields.allergyNote:"",medicine:hasCondition?fields.medicine:"",medicineLocation:hasCondition?fields.medicineLocation:"",emergencyInstruction:hasCondition?fields.emergencyInstruction:"",emergencyContact:fields.emergencyContact,consentProcess:hasCondition?consentProcess:false,consentShare:hasCondition?consentShare:false,updatedAt:new Date().toISOString()};appStorage.setItem(key,JSON.stringify(info));appStorage.setItem("patikayolcusu-consents",JSON.stringify({health:hasCondition&&consentProcess}));notify(hasCondition?"Sağlık ve acil durum bilgilerin güvenli şekilde kaydedildi":"Sağlık durumu Yok olarak kaydedildi");onSaved()};
+  const save=async()=>{if(hasCondition===null){notify("Lütfen sağlık durumu için Yok veya Var seçin");return}if(hasCondition&&!consentProcess){notify("Sağlık bilgisini kaydetmek için işleme izni gerekli");return}const info:HealthInfo={eventName,participantName,hasCondition,conditions:hasCondition?conditions:[],conditionNote:hasCondition?fields.conditionNote:"",allergies:hasCondition?allergies:[],allergyNote:hasCondition?fields.allergyNote:"",medicine:hasCondition?fields.medicine:"",medicineLocation:hasCondition?fields.medicineLocation:"",emergencyInstruction:hasCondition?fields.emergencyInstruction:"",emergencyContact:fields.emergencyContact,consentProcess:hasCondition?consentProcess:false,consentShare:hasCondition?consentShare:false,updatedAt:new Date().toISOString()};try{const response=await apiFetch("/api/health-info",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({eventId,health:info})});if(!response.ok){const data=await response.json().catch(()=>({})) as {error?:string};throw new Error(data.error||"Sağlık bilgisi sunucuya kaydedilemedi")}appStorage.setItem(key,JSON.stringify(info));const existingConsents=readUserPreference("consents")||{};await persistUserPreference("consents",{...existingConsents,health:hasCondition&&consentProcess});notify(hasCondition?"Sağlık ve acil durum bilgilerin güvenli şekilde kaydedildi":"Sağlık durumu Yok olarak kaydedildi");onSaved()}catch(error){notify(error instanceof Error?error.message:"Sağlık bilgisi kaydedilemedi · Bağlantıyı kontrol edin")}};
   const conditionOptions=["Kalp / dolaşım","Astım / solunum","Diyabet","Epilepsi","Tansiyon","Hareket kısıtlılığı"];
   const allergyOptions=["İlaç","Gıda","Arı / böcek"];
   return createPortal(<div className="health-modal-backdrop" role="presentation"><div className="modal health-form-modal" role="dialog" aria-modal="true" aria-labelledby="health-form-title"><div className="modal-icon">✚</div><h2 id="health-form-title">Sağlık ve Acil Durum Bilgileri</h2><p>Katılım başvurusunu tamamlamak için bilgilerini kaydet. Bu bilgiler normal katılımcı listesinde ve PDF&apos;de gösterilmez.</p><div className="health-choice"><button type="button" className={hasCondition===false?"selected":""} onClick={()=>setHasCondition(false)}>Yok</button><button type="button" className={hasCondition===true?"selected":""} onClick={()=>setHasCondition(true)}>Var</button></div>{hasCondition&&<div className="health-fields"><fieldset><legend>Bilinen sağlık durumu</legend><div className="health-chips">{conditionOptions.map(x=><button type="button" key={x} className={conditions.includes(x)?"selected":""} onClick={()=>toggle(conditions,x,setConditions)}>{x}</button>)}</div><input placeholder="Diğer — kısa açıklama" value={fields.conditionNote} onChange={e=>setFields({...fields,conditionNote:e.target.value})}/></fieldset><fieldset><legend>Alerji</legend><div className="health-chips">{allergyOptions.map(x=><button type="button" key={x} className={allergies.includes(x)?"selected":""} onClick={()=>toggle(allergies,x,setAllergies)}>{x}</button>)}</div><input placeholder="Diğer alerji" value={fields.allergyNote} onChange={e=>setFields({...fields,allergyNote:e.target.value})}/></fieldset><input placeholder="Acil durumda kullanılan ilaç" value={fields.medicine} onChange={e=>setFields({...fields,medicine:e.target.value})}/><input placeholder="İlacın bulunduğu yer" value={fields.medicineLocation} onChange={e=>setFields({...fields,medicineLocation:e.target.value})}/><textarea placeholder="Acil durumda yapılması gereken kısa bilgi" value={fields.emergencyInstruction} onChange={e=>setFields({...fields,emergencyInstruction:e.target.value})}/></div>}<input className="health-contact" placeholder="Acil durumda aranacak kişi ve telefon" value={fields.emergencyContact} onChange={e=>setFields({...fields,emergencyContact:e.target.value})}/>{hasCondition&&<div className="health-consents"><label><input type="checkbox" checked={consentProcess} onChange={e=>setConsentProcess(e.target.checked)}/><span>Sağlık bilgilerimin yürüyüş güvenliği amacıyla işlenmesine izin veriyorum.</span></label><label><input type="checkbox" checked={consentShare} onChange={e=>setConsentShare(e.target.checked)}/><span>Acil durumda sağlık görevlileriyle paylaşılmasına izin veriyorum.</span></label></div>}<div className="health-actions"><button type="button" className="cancel" onClick={onCancel}>Şimdi değil</button><button type="button" className="primary" onClick={save}>Kaydet ve kapat</button></div></div></div>,document.body)
@@ -2603,8 +2941,12 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
   const [attendanceConflict,setAttendanceConflict]=useState<string|null>(null);
   const [attendanceSaving,setAttendanceSaving]=useState(false);
   const [notificationEventState,setNotificationEventState]=useState<NotificationEventState|null>(null);
-  useEffect(()=>{selectedEventIdRef.current=selectedEventId;if(initialEvent)onInitialEventConsumed?.()},[selectedEventId,initialEvent?.id]);
+  const onInitialEventConsumedRef=useRef(onInitialEventConsumed);
+  onInitialEventConsumedRef.current=onInitialEventConsumed;
+  useEffect(()=>{selectedEventIdRef.current=selectedEventId;if(initialEvent?.id!==undefined)onInitialEventConsumedRef.current?.()},[selectedEventId,initialEvent?.id]);
   const resolveSelectedEvent=()=>resolveParticipantEvent(participantEvents,selectedEventId,selected);
+  const resolveSelectedEventRef=useRef(resolveSelectedEvent);
+  resolveSelectedEventRef.current=resolveSelectedEvent;
   const refreshPublishedEvents=(forceEventId?:number)=>{
     try{
       const managed:ManagedEvent[]=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]");
@@ -2614,8 +2956,10 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
       if((selectedEventIdRef.current!==null&&!published.some(event=>event.id===selectedEventIdRef.current))||(selectedEventIdRef.current===null&&selected&&!published.some(event=>event.title===selected))){setSelected(null);setSelectedEventId(null)}
     }catch{setParticipantEvents([])}
   };
-  const loadSharedEvents=async()=>{try{const response=await apiFetch("/api/events",{cache:"no-store"});if(!response.ok)return;const remote=await response.json() as ManagedEvent[];if(!Array.isArray(remote))return;let mine:Array<{eventId:number;status:Attendance;approved?:number}>=[];try{const ownResponse=await apiFetch("/api/events?scope=mine",{cache:"no-store"});if(ownResponse.ok)mine=await ownResponse.json()}catch{}const stored=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]") as ManagedEvent[];const local=Array.isArray(stored)?stored.map(event=>({...event,responses:Array.isArray(event.responses)?event.responses:[]})):[];const remoteIds=new Set(remote.map(event=>event.id));const merged=[...remote.map(event=>{const own=mine.find(row=>Number(row.eventId)===event.id);const localEvent=local.find(item=>item.id===event.id);const localResponse=localEvent?.responses.find(item=>item.name===currentProfileName());return {...event,responses:own?[{name:currentProfileName(),status:own.status,approved:Boolean(own.approved)}]:localResponse?[localResponse]:[]}}),...local.filter(event=>!remoteIds.has(event.id))];appStorage.setItem("patikayolcusu-events",JSON.stringify(merged));window.dispatchEvent(new Event("patikayolcusu-events-updated"))}catch{}};
-  useEffect(()=>{const refresh=()=>{refreshPublishedEvents();if(document.visibilityState==="visible")void loadSharedEvents()};refresh();const refreshLocal=()=>refreshPublishedEvents();window.addEventListener("patikayolcusu-events-updated",refreshLocal);window.addEventListener("storage",refreshLocal);window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);const timer=window.setInterval(refresh,30_000);return()=>{window.clearInterval(timer);window.removeEventListener("patikayolcusu-events-updated",refreshLocal);window.removeEventListener("storage",refreshLocal);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh)}},[]);
+  const refreshPublishedEventsRef=useRef(refreshPublishedEvents);
+  refreshPublishedEventsRef.current=refreshPublishedEvents;
+  const loadSharedEvents=async()=>{try{const response=await apiFetch("/api/events",{cache:"no-store"});if(!response.ok)return;const remote=await response.json() as ManagedEvent[];if(!Array.isArray(remote))return;let mine:Array<{eventId:number;status:Attendance;approved?:number}>=[];try{const ownResponse=await apiFetch("/api/events?scope=mine",{cache:"no-store"});if(ownResponse.ok)mine=await ownResponse.json()}catch{}const stored=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]") as ManagedEvent[];const local=Array.isArray(stored)?stored.map(event=>({...event,responses:Array.isArray(event.responses)?event.responses:[]})):[];const merged=remote.map(event=>{const own=mine.find(row=>Number(row.eventId)===event.id);const localEvent=local.find(item=>item.id===event.id);const localResponse=localEvent?.responses.find(item=>item.name===currentProfileName());return {...event,responses:own?[{name:currentProfileName(),status:own.status,approved:Boolean(own.approved)}]:localResponse?[localResponse]:[]}});appStorage.setItem("patikayolcusu-events",JSON.stringify(merged));window.dispatchEvent(new Event("patikayolcusu-events-updated"))}catch{}};
+  useEffect(()=>{const refresh=()=>{refreshPublishedEventsRef.current();if(document.visibilityState==="visible")void loadSharedEvents()};refresh();const refreshLocal=()=>refreshPublishedEventsRef.current();window.addEventListener("patikayolcusu-events-updated",refreshLocal);window.addEventListener("storage",refreshLocal);window.addEventListener("focus",refresh);document.addEventListener("visibilitychange",refresh);const timer=window.setInterval(refresh,30_000);return()=>{window.clearInterval(timer);window.removeEventListener("patikayolcusu-events-updated",refreshLocal);window.removeEventListener("storage",refreshLocal);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh)}},[]);
   useEffect(()=>{
     const rawRef=appStorage.getItem("patikayolcusu-open-event-ref");
     const legacyName=appStorage.getItem("patikayolcusu-open-event");
@@ -2627,7 +2971,7 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
     const openEvent=async()=>{
       let local:ManagedEvent[]=[];
       try{local=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]")}catch{}
-      let event:ManagedEvent|undefined;
+      let event:ManagedEvent|undefined;let remoteLoaded=false;
       try{
         const response=await apiFetch("/api/events",{cache:"no-store"});
         if(response.ok){
@@ -2635,18 +2979,19 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
           if(Array.isArray(remote)){
             let mine:Array<{eventId:number;status:Attendance;approved?:number}>=[];
             try{const ownResponse=await apiFetch("/api/events?scope=mine",{cache:"no-store"});if(ownResponse.ok)mine=await ownResponse.json()}catch{}
-            const merged=[...remote.map(item=>{const own=mine.find(row=>Number(row.eventId)===item.id);const localResponse=local.find(row=>row.id===item.id)?.responses?.find(row=>row.name===currentProfileName());return {...item,responses:own?[{name:currentProfileName(),status:own.status,approved:Boolean(own.approved)}]:localResponse?[localResponse]:[]}}),...local.filter(item=>!remote.some(row=>row.id===item.id))];
+            const merged=remote.map(item=>{const own=mine.find(row=>Number(row.eventId)===item.id);const localResponse=local.find(row=>row.id===item.id)?.responses?.find(row=>row.name===currentProfileName());return {...item,responses:own?[{name:currentProfileName(),status:own.status,approved:Boolean(own.approved)}]:localResponse?[localResponse]:[]}});
             if(active){appStorage.setItem("patikayolcusu-events",JSON.stringify(merged));window.dispatchEvent(new Event("patikayolcusu-events-updated"))}
+            remoteLoaded=true;
             event=remote.find(item=>eventId!==undefined&&item.id===eventId)||remote.find(item=>item.name===eventName);
           }
         }
       }catch{}
-      event ||= local.find(item=>eventId!==undefined&&item.id===eventId)||local.find(item=>item.name===eventName);
+      if(!remoteLoaded)event ||= local.find(item=>eventId!==undefined&&item.id===eventId)||local.find(item=>item.name===eventName);
       if(!active)return;
       if(!event)setNotificationEventState({status:"deleted",name:eventName});
       else if(event.cancelledAt)setNotificationEventState({status:"cancelled",name:event.name,event});
       else if(event.completedAt)setNotificationEventState({status:"archived",name:event.name,event});
-      else if(event.published){selectedEventIdRef.current=event.id;refreshPublishedEvents(event.id);setSelected(event.name);setSelectedEventId(event.id);setAttendance(null);setNotificationEventState(null)}
+      else if(event.published){selectedEventIdRef.current=event.id;refreshPublishedEventsRef.current(event.id);setSelected(event.name);setSelectedEventId(event.id);setAttendance(null);setNotificationEventState(null)}
       else setNotificationEventState({status:"deleted",name:event.name});
       setOpeningReferencedEvent(false);
     };
@@ -2656,7 +3001,7 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
   useEffect(()=>{
     setAttendanceConflict(null);
     if(!selected){setAttendance(null);return}
-    const selectedEvent=resolveSelectedEvent();
+    const selectedEvent=resolveSelectedEventRef.current();
     const saved=(selectedEvent?appStorage.getItem(`attendance-event-${selectedEvent.id}`):null) as Attendance|null;
     const legacySaved=appStorage.getItem(`attendance-${selected}`) as Attendance|null;
     const managedAttendance=selectedEvent?.attendance||null;
@@ -2667,7 +3012,7 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
     try{
       const stored=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]") as ManagedEvent[];
       const managed=Array.isArray(stored)?stored.map(item=>({...item,responses:Array.isArray(item.responses)?item.responses:[]})):[];
-      const selectedParticipantEvent=resolveSelectedEvent();
+      const selectedParticipantEvent=resolveSelectedEventRef.current();
       const event=managed.find(event=>event.id===selectedParticipantEvent?.id&&event.published&&!event.cancelledAt&&!event.completedAt);
       if(!event){setSelected(null);setSelectedEventId(null);notify("Bu etkinlik henüz yayında değil · Başvuru yapılamaz");return}
       const participantName=currentProfileName();
@@ -2682,8 +3027,17 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
           const message=`“${conflict.name}” etkinliğiyle tarih ve saat çakışıyor. İki etkinliğe aynı anda Katılıyorum diyemezsiniz.`;
           setAttendanceConflict(message); notify("Etkinlik saatleri çakışıyor · Katılım kaydedilmedi"); return;
         }
-        const healthSaved=Boolean(appStorage.getItem(`patikayolcusu-health:${event.name}:${participantName}`));
-        if(!healthCompleted&&!healthSaved&&currentResponse?.status!=="joining"){setHealthOpen(true);return}
+        const localHealthRaw=appStorage.getItem(`patikayolcusu-health:${event.name}:${participantName}`);
+        let healthSaved=Boolean(localHealthRaw);
+        if(!healthCompleted&&currentResponse?.status!=="joining"){
+          if(healthSaved){
+            try{const probe=await apiFetch(`/api/health-info?eventId=${event.id}`,{cache:"no-store"});if(probe.ok){const probeData=await probe.json() as {health?:unknown};if(!probeData.health&&localHealthRaw){const parsedHealth=JSON.parse(localHealthRaw);await apiFetch("/api/health-info",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({eventId:event.id,health:parsedHealth})})}}}catch{/* Yerel kayıt korunur; sonraki denemede eşitlenir. */}
+          }else{
+            try{const healthResponse=await apiFetch(`/api/health-info?eventId=${event.id}`,{cache:"no-store"});if(healthResponse.ok){const healthData=await healthResponse.json() as {health?:unknown};if(healthData.health)healthSaved=true}}catch{/* Form açılarak sunucuya kayıt denenir. */}
+            if(healthSaved){setHealthOpen(false);await choose("joining","Katılıyorum",true);return}
+            setHealthOpen(true);return
+          }
+        }
       }
       setAttendanceConflict(null);
       setHealthOpen(false);
@@ -2721,7 +3075,7 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
     try{
       const participantName=currentProfileName();
       const managed:ManagedEvent[]=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]");
-      const selectedEvent=resolveSelectedEvent();
+      const selectedEvent=resolveSelectedEventRef.current();
       const next=managed.map(event=>event.id===selectedEvent?.id?{...event,responses:(Array.isArray(event.responses)?event.responses:[]).filter(response=>response.name!==participantName)}:event);
       appStorage.setItem("patikayolcusu-events",JSON.stringify(next));
       if(selectedEvent)appStorage.removeItem(`attendance-event-${selectedEvent.id}`);
@@ -2733,7 +3087,7 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
     notify("Sağlık formu kaydedilmedi · Katılım başvurusu oluşturulmadı");
   };
 
-  if(openingReferencedEvent||(selected&&!resolveSelectedEvent()))return <div className="page event-detail event-opening-state" role="status" aria-live="polite"><div className="notification-empty"><span>⌖</span><h2>Etkinlik açılıyor…</h2></div></div>;
+  if(openingReferencedEvent||(selected&&!resolveSelectedEventRef.current()))return <div className="page event-detail event-opening-state" role="status" aria-live="polite"><div className="notification-empty"><span>⌖</span><h2>Etkinlik açılıyor…</h2></div></div>;
   if(notificationEventState){
     const record=notificationEventState.event;
     const archived=notificationEventState.status==="archived";
@@ -2765,7 +3119,7 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
       </>:<div className="notification-empty"><span>⌁</span><h2>Bu etkinlik artık yayında değil</h2><p>“{notificationEventState.name}” kaydı kaldırılmış veya artık erişime açık değil.</p></div>}
     </div>
   }
-  const selectedEvent=resolveSelectedEvent();
+  const selectedEvent=resolveSelectedEventRef.current();
   if (selected&&selectedEvent) return <div className="page event-detail participant-event-detail">
     <button className="detail-back" onClick={() => {setSelected(null);setSelectedEventId(null)}}>‹ Etkinliklere dön</button>
     {selectedEvent.photos.length>0&&<ParticipantEventPhotoSlider eventName={selected} photos={selectedEvent.photos} coverPhotoId={selectedEvent.coverPhotoId}/>} 
@@ -2786,7 +3140,7 @@ function Events({notify,language,onOpenLive,onOpenNotifications,userId,initialEv
         : <div className="attendance-note attendance-waiting">⌛ Katılım onayı bekliyor</div>)}
       {attendance && attendance !== "joining" && <div className="attendance-note">✓ Yanıtın kaydedildi ve kulübe iletildi.</div>}
     </section>}
-    {healthOpen&&<HealthForm eventName={selected} participantName={currentProfileName()} notify={notify} onSaved={()=>{setHealthOpen(false);choose("joining","Katılıyorum",true)}} onCancel={cancelHealthEntry}/>} 
+    {healthOpen&&<HealthForm eventId={selectedEventId||0} eventName={selected} participantName={currentProfileName()} notify={notify} onSaved={()=>{setHealthOpen(false);choose("joining","Katılıyorum",true)}} onCancel={cancelHealthEntry}/>} 
     <section className="event-description"><h3>Etkinlik hakkında</h3><p>Etkinliğin kayıtlı rota ve buluşma bilgilerini kontrol edin.</p></section>
   </div>;
 
@@ -2807,9 +3161,9 @@ function ParticipantHomeUnreadNotifications({language,onOpenNotifications}:{lang
       try{local=JSON.parse(appStorage.getItem("patikayolcusu-announcements")||"[]")}catch{}
       try{const response=await apiFetch("/api/club-data",{cache:"no-store"});if(response.ok){const data=await response.json() as {announcements?:Announcement[]};if(Array.isArray(data.announcements))remote=data.announcements}}catch{}
       if(!active)return;
-      const map=new Map<string,Announcement>();
-      [...local.filter(item=>!item.recipientName||item.recipientName===currentProfileName()),...remote].forEach(item=>map.set(String(item.id),item));
-      setAnnouncements([...map.values()].sort((a,b)=>Date.parse(b.sentAt)-Date.parse(a.sentAt)));
+      const merged=mergeAnnouncements(local.filter(item=>!item.recipientName||item.recipientName===currentProfileName()),remote);
+      setAnnouncements(merged);
+      if(JSON.stringify(merged)!==JSON.stringify(local))try{appStorage.setItem("patikayolcusu-announcements",JSON.stringify(merged))}catch{}
       try{setReadIds(JSON.parse(appStorage.getItem("patikayolcusu-read-announcements")||"[]"))}catch{setReadIds([])}
     };
     void refresh();
@@ -2846,7 +3200,7 @@ function ParticipantHome({language,participantName,organizingClubName,organizing
       try{const plans=JSON.parse(appStorage.getItem(personalRouteStorageKey)||"[]") as PersonalRoutePlan[];const reports=JSON.parse(appStorage.getItem("patikayolcusu-participant-routes")||"[]") as SavedRoute[];setSavedRouteCount(new Set([...plans.filter(item=>String(item.status)!=="deleted").map(item=>item.id),...reports.filter(item=>String(item.status)!=="deleted").map(item=>item.id)]).size)}catch{setSavedRouteCount(0)}
       try{setEvents(JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]"))}catch{setEvents([])}
     };
-    const refresh=async()=>{readLocal();try{const response=await apiFetch("/api/events",{cache:"no-store"});if(!response.ok)return;const remote=await response.json() as ManagedEvent[];if(!active||!Array.isArray(remote))return;let local:ManagedEvent[]=[];try{local=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]")}catch{}const remoteIds=new Set(remote.map(item=>item.id));const merged=[...remote,...local.filter(item=>!remoteIds.has(item.id))];appStorage.setItem("patikayolcusu-events",JSON.stringify(merged));setEvents(merged)}catch{/* Yerel etkinlikler çevrimdışı da gösterilir. */}};
+    const refresh=async()=>{readLocal();try{const response=await apiFetch("/api/events",{cache:"no-store"});if(!response.ok)return;const remote=await response.json() as ManagedEvent[];if(!active||!Array.isArray(remote))return;let mine:Array<{eventId:number;status:Attendance;approved?:number}>=[];try{const ownResponse=await apiFetch("/api/events?scope=mine",{cache:"no-store"});if(ownResponse.ok)mine=await ownResponse.json()}catch{}let stored:ManagedEvent[]=[];try{const parsed=JSON.parse(appStorage.getItem("patikayolcusu-events")||"[]");if(Array.isArray(parsed))stored=parsed}catch{}const selfName=currentProfileName();const merged=remote.map(event=>{const own=mine.find(row=>Number(row.eventId)===event.id);const localResponse=(stored.find(item=>item.id===event.id)?.responses||[]).find(response=>response.name===selfName);return {...event,responses:own?[{name:selfName,status:own.status,approved:Boolean(own.approved)}]:localResponse?[localResponse]:[]}});appStorage.setItem("patikayolcusu-events",JSON.stringify(merged));if(active)setEvents(merged)}catch{/* Yerel etkinlikler çevrimdışı da gösterilir. */}};
     const refreshVisible=()=>{if(document.visibilityState==="visible")void refresh()};
     void refresh();window.addEventListener("patikayolcusu-events-updated",readLocal);window.addEventListener("storage",readLocal);window.addEventListener("connecttrail-personal-routes-updated",readLocal);window.addEventListener("focus",refreshVisible);document.addEventListener("visibilitychange",refreshVisible);const timer=window.setInterval(refreshVisible,30_000);
     return()=>{active=false;window.clearInterval(timer);window.removeEventListener("patikayolcusu-events-updated",readLocal);window.removeEventListener("storage",readLocal);window.removeEventListener("connecttrail-personal-routes-updated",readLocal);window.removeEventListener("focus",refreshVisible);document.removeEventListener("visibilitychange",refreshVisible)};
@@ -2902,30 +3256,118 @@ function drawReportOverlay(ctx:CanvasRenderingContext2D,name:string,stats:string
   ctx.restore();ctx.beginPath();ctx.arc(x+size/2,y+size/2,size/2,0,Math.PI*2);ctx.lineWidth=6;ctx.strokeStyle="#fff";ctx.stroke();
 }
 
+function downloadConnectTrailFile(file:File){const link=document.createElement("a");link.href=URL.createObjectURL(file);link.download=file.name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000)}
+async function shareConnectTrailFile(file:File,title:string,text:string):Promise<"shared"|"downloaded"|"cancelled">{
+  try{if(await saveConnectTrailMedia(file,title,text))return "shared"}
+  catch(error){const message=String((error as Error)?.message||"");if((error as Error)?.name==="AbortError"||/cancel/i.test(message))return "cancelled"}
+  try{if(navigator.share&&navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title,text});return "shared"}}
+  catch(error){if((error as Error).name==="AbortError")return "cancelled"}
+  downloadConnectTrailFile(file);
+  return "downloaded";
+}
+async function createAerialVideoFile(report:WalkReportData,language:Language,signal?:AbortSignal):Promise<File>{
+  const abortError=()=>new DOMException("Video preparation cancelled","AbortError");
+  if(signal?.aborted)throw abortError();
+  const route=report.points?.length?report.points:[[0,0]];
+  const liveRoutePoints=route.map(point=>({lon:point[0],lat:point[1]}));
+  const xs=route.map(point=>point[0]),ys=route.map(point=>point[1]),minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
+  const normalized=route.map(point=>({x:12+(point[0]-minX)/Math.max(.000001,maxX-minX)*76,y:88-(point[1]-minY)/Math.max(.000001,maxY-minY)*76}));
+  const segments=normalized.slice(1).map((point,index)=>Math.hypot(point.x-normalized[index].x,point.y-normalized[index].y));
+  const total=segments.reduce((sum,value)=>sum+value,0);
+  const pointAt=(pct:number)=>{let target=total*pct/100;for(let index=0;index<segments.length;index++){if(target<=segments[index]){const ratio=target/Math.max(.001,segments[index]);return{x:normalized[index].x+(normalized[index+1].x-normalized[index].x)*ratio,y:normalized[index].y+(normalized[index+1].y-normalized[index].y)*ratio,index,ratio}}target-=segments[index]}return{x:normalized.at(-1)!.x,y:normalized.at(-1)!.y,index:normalized.length-2,ratio:1}};
+  const canvas=document.createElement("canvas");canvas.width=1080;canvas.height=1920;const ctx=canvas.getContext("2d");if(!ctx)throw new Error("Canvas unavailable");
+  let avatar:HTMLImageElement|null=null;if(report.participantPhoto){try{avatar=new Image();avatar.crossOrigin="anonymous";avatar.src=report.participantPhoto;await avatar.decode()}catch{avatar=null}}
+  if(signal?.aborted)throw abortError();
+  const map=await createReportMap(liveRoutePoints);
+  if(signal?.aborted)throw abortError();
+  const render=(pct:number)=>{ctx.drawImage(map.canvas,0,0);const current=pointAt(pct);const a=map.projected[Math.max(0,current.index)],b=map.projected[Math.min(map.projected.length-1,current.index+1)];if(a&&b){const x=a.x+(b.x-a.x)*current.ratio,y=a.y+(b.y-a.y)*current.ratio;ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(x,y,16,0,Math.PI*2);ctx.fill();ctx.fillStyle="#087b53";ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);ctx.fill()}drawReportOverlay(ctx,report.name,[`${(report.distanceKm*pct/100).toFixed(2)} km`,`${Math.round(routeSteps(report)*pct/100)} ${language==="en"?"steps":"adım"}`,formatDuration(Math.round(report.durationSeconds*pct/100)),`↑ ${Math.round(report.elevationGainM*pct/100)} m`],avatar,report.participantName)};
+  const safeName=report.name.replace(/[^a-z0-9ğüşöçıİĞÜŞÖÇ]+/gi,"-").toLocaleLowerCase("tr");
+  const capture=(canvas as HTMLCanvasElement&{captureStream?:(fps?:number)=>MediaStream}).captureStream;
+  if(typeof MediaRecorder==="undefined"||!capture)throw new Error("Video recording unavailable");
+  const mime=["video/mp4;codecs=avc1.42E01E","video/mp4","video/webm;codecs=vp9","video/webm;codecs=vp8","video/webm"].find(value=>MediaRecorder.isTypeSupported(value));
+  if(!mime)throw new Error("Video format unavailable");
+  const stream=capture.call(canvas,30);
+  let recorder:MediaRecorder;
+  try{recorder=new MediaRecorder(stream,{mimeType:mime})}catch(error){stream.getTracks().forEach(track=>track.stop());throw error}
+  const chunks:BlobPart[]=[];
+  const onAbort=()=>{if(recorder.state!=="inactive")recorder.stop()};
+  signal?.addEventListener("abort",onAbort,{once:true});
+  const {promise:recorded,resolve,reject}=Promise.withResolvers<Blob>();
+  recorder.ondataavailable=event=>{if(event.data.size)chunks.push(event.data)};
+  recorder.onerror=()=>reject(new Error("Video recording failed"));
+  recorder.onstop=()=>{if(signal?.aborted){reject(abortError());return}const blob=new Blob(chunks,{type:mime.startsWith("video/mp4")?"video/mp4":"video/webm"});if(blob.size)resolve(blob);else reject(new Error("Empty video"))};
+  try{
+    render(0);
+    recorder.start();
+    const started=performance.now();
+    const {promise:finished,resolve:finish}=Promise.withResolvers<void>();
+    const frame=(now:number)=>{if(signal?.aborted){if(recorder.state!=="inactive")recorder.stop();finish();return}const pct=Math.min(100,(now-started)/AERIAL_REPLAY_DURATION_MS*100);render(pct);if(pct<100)requestAnimationFrame(frame);else finish()};
+    requestAnimationFrame(frame);
+    await finished;
+    if(signal?.aborted){try{await recorded}catch(error){throw error}throw abortError()}
+    if(recorder.state!=="inactive")recorder.stop();
+    const blob=await recorded;
+    if(signal?.aborted)throw abortError();
+    const extension=mime.startsWith("video/mp4")?"mp4":"webm";
+    return new File([blob],`${safeName}-kusbakisi.${extension}`,{type:blob.type});
+  }finally{
+    signal?.removeEventListener("abort",onAbort);
+    if(recorder.state!=="inactive")recorder.stop();
+    stream.getTracks().forEach(track=>track.stop());
+  }
+}
+function useAerialVideoPreparation(report:WalkReportData,language:Language,enabled:boolean){
+  const [video,setVideo]=useState<File|null>(null);
+  const [preparing,setPreparing]=useState(false);
+  const [error,setError]=useState("");
+  const reportRef=useRef(report);reportRef.current=report;
+  const languageRef=useRef(language);languageRef.current=language;
+  const preparationKey=`${report.id}|${report.completedAt}|${report.name}|${report.points?.length||0}|${language}`;
+  useEffect(()=>{
+    if(!enabled){setVideo(null);setPreparing(false);setError("");return}
+    let active=true;const controller=new AbortController();
+    setVideo(null);setPreparing(true);setError("");
+    const timer=window.setTimeout(()=>{
+      void createAerialVideoFile(reportRef.current,languageRef.current,controller.signal).then(file=>{
+        if(!active||controller.signal.aborted)return;
+        setVideo(file);setPreparing(false);
+      }).catch(()=>{
+        if(!active||controller.signal.aborted)return;
+        setPreparing(false);
+        setError(languageRef.current==="en"?"Video could not be prepared on this device":"Bu cihazda video hazırlanamadı");
+      });
+    },600);
+    return()=>{active=false;window.clearTimeout(timer);controller.abort()};
+  },[enabled,preparationKey]);
+  return {video,preparing,error};
+}
+
 function WalkReport({report,language,onClose,notify,participantHistory=false}:{report:WalkReportData;language:Language;onClose:()=>void;notify:(s:string)=>void;participantHistory?:boolean}) {
   const currentClubName=useClubName();
   report={...report,clubName:currentClubName};
   const canvasRef=useRef<HTMLCanvasElement>(null);
   const [aerialOpen,setAerialOpen]=useState(false);
   const [shareFile,setShareFile]=useState<File|null>(null);
-  const [reportAction,setReportAction]=useState<"share"|"save">("save");
+  const [reportAction]=useState<"share"|"save">("save");
   const routeFinished=(report.points?.length||0)>1&&(participantHistory||typeof window==="undefined"||appStorage.getItem("patikayolcusu-walk-active")!=="true");
   const reportMapPoints=savedRouteMapPoints(report);
+  const {video:aerialVideo,preparing:aerialPreparing}=useAerialVideoPreparation(report,language,routeFinished&&!participantHistory&&reportMapPoints.length>1);
   const drawReport=async()=>{const canvas=canvasRef.current;if(!canvas)return null;canvas.width=1080;canvas.height=1920;const ctx=canvas.getContext("2d");if(!ctx)return null;const map=await createReportMap(reportMapPoints);ctx.drawImage(map.canvas,0,0);let avatar:HTMLImageElement|null=null;if(report.participantPhoto){try{avatar=new Image();avatar.crossOrigin="anonymous";avatar.src=report.participantPhoto;await avatar.decode()}catch{avatar=null}}drawReportOverlay(ctx,report.name,[`${report.distanceKm.toLocaleString(language==="en"?"en-US":"tr-TR")} km`,`${routeSteps(report).toLocaleString(language==="en"?"en-US":"tr-TR")} ${language==="en"?"steps":"adım"}`,formatDuration(report.durationSeconds),`↑ ${report.elevationGainM} m`,`${report.averageSpeedKmh.toLocaleString(language==="en"?"en-US":"tr-TR")} km/sa`],avatar,report.participantName);return canvas};
   const makeReportFile=async()=>{const canvas=await drawReport();if(!canvas)return null;const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,"image/png",.95));return blob?new File([blob],`${report.name.replace(/\s+/g,"-").toLocaleLowerCase("tr")}-rapor.png`,{type:"image/png"}):null};
   const downloadFile=(file:File)=>{const link=document.createElement("a");link.href=URL.createObjectURL(file);link.download=file.name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)};
-  const openReportAction=async(_action:"share"|"save")=>{const file=await makeReportFile();if(!file)return;try{if(navigator.share&&navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title:report.name,text:`ConnectTrail · ${report.name}`});return}}catch(error){if((error as Error).name==="AbortError")return}downloadFile(file);notify(language==="en"?"Report saved; you can share it from Photos":"Rapor kaydedildi; Fotoğraflar'dan paylaşabilirsiniz")};
+  const openReportAction=async()=>{const file=await makeReportFile();if(!file)return;try{if(navigator.share&&navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title:report.name,text:`ConnectTrail · ${report.name}`});return}}catch(error){if((error as Error).name==="AbortError")return}downloadFile(file);notify(language==="en"?"Report saved; you can share it from Photos":"Rapor kaydedildi; Fotoğraflar'dan paylaşabilirsiniz")};
   const sharePreparedReport=async()=>{if(!shareFile)return;try{if(navigator.share&&navigator.canShare?.({files:[shareFile]})){await navigator.share({files:[shareFile],title:report.name,text:`ConnectTrail · ${report.name}`});return}}catch(error){if((error as Error).name==="AbortError")return}downloadFile(shareFile);notify(language==="en"?"Report saved; you can share it from Photos":"Rapor kaydedildi; Fotoğraflar'dan paylaşabilirsiniz")};
-    return <div className={`walk-report-overlay ${participantHistory?"participant-history-report":""}`} role="dialog" aria-modal="true" aria-label="Yürüyüş raporu"><section className="walk-report-card">{reportMapPoints.length>1?<div className="walk-report-live-map"><RealRouteMap points={reportMapPoints} interactive layer="satellite" reportFit/></div>:<div className="report-map-empty">{language==="en"?"No recorded GPS route":"Kaydedilmiş GPS rotası yok"}</div>}<header><small>{report.clubName.toLocaleUpperCase(language==="en"?"en-US":"tr-TR")}</small><h1>{report.name}</h1><span>{new Intl.DateTimeFormat(language==="en"?"en-US":"tr-TR",{dateStyle:"long"}).format(new Date(report.completedAt))}</span><div className="walk-report-avatar" title={report.participantName}>{report.participantPhoto?<img src={report.participantPhoto} alt={`${report.participantName} profil fotoğrafı`}/>:<span>{report.participantName.split(" ").filter(Boolean).slice(0,2).map(v=>v[0]).join("")||"●"}</span>}</div></header><div className="walk-report-stats"><span><strong>{report.distanceKm.toLocaleString(language==="en"?"en-US":"tr-TR")} km</strong><small>{language==="en"?"DISTANCE":"MESAFE"}</small></span><span><strong>{routeSteps(report).toLocaleString(language==="en"?"en-US":"tr-TR")}</strong><small>{report.stepSource==="device"?(language==="en"?"STEPS":"ADIM"):(language==="en"?"EST. STEPS":"TAHMİNİ ADIM")}</small></span><span><strong>{formatDuration(report.durationSeconds)}</strong><small>{language==="en"?"TOTAL TIME":"TOPLAM SÜRE"}</small></span><span><strong>↑ {report.elevationGainM} m</strong><small>{language==="en"?"ELEVATION":"YÜKSELME"}</small></span><span><strong>{report.averageSpeedKmh.toLocaleString(language==="en"?"en-US":"tr-TR")} km/sa</strong><small>{language==="en"?"AVG. SPEED":"ORT. HIZ"}</small></span></div><footer><b>ConnectTrail</b></footer></section><div className="walk-report-actions social report-save-only"><button className="aerial-replay-open" disabled={!routeFinished} onClick={()=>routeFinished?setAerialOpen(true):notify(language==="en"?"Aerial replay opens after the route is completed":"Kuşbakışı tekrar parkur tamamlandıktan sonra açılır")}>⌁ {routeFinished?(language==="en"?"Aerial replay":"Kuşbakışı izle"):(language==="en"?"Available after finish":"Parkur bitince açılır")}</button><button className="report-share-button" data-combined-label={language==="en"?"↗⇩  Share / Save":"↗⇩  Paylaş / Kaydet"} onClick={()=>openReportAction("share")}>↗ {language==="en"?"Share":"Paylaş"}</button><button className="report-save-button" onClick={()=>openReportAction("save")}>⇩ {language==="en"?"Save":"Kaydet"}</button><button className="report-close-button" onClick={onClose}>{language==="en"?"Close":"Kapat"}</button></div><canvas ref={canvasRef} hidden/>{shareFile&&<div className="connect-share-dialog report-save-dialog" role="dialog" aria-modal="true"><div className="connect-share-sheet"><button className="connect-share-close" onClick={()=>setShareFile(null)}>×</button><div className="connect-share-brand report"><span>{reportAction==="share"?"↗":"⇩"}</span><div><small>CONNECTTRAIL</small><h3>{reportAction==="share"?(language==="en"?"Report is ready to share":"Rapor paylaşmaya hazır"):(language==="en"?"Report is ready":"Rapor kayda hazır")}</h3></div></div><div className="connect-share-preview"><canvas aria-hidden="true"/><div><strong>{report.name}</strong><span>{report.distanceKm.toLocaleString(language==="en"?"en-US":"tr-TR")} km · {formatDuration(report.durationSeconds)}</span></div></div><p>{reportAction==="share"?(language==="en"?"Share the completed hike report using your phone's sharing menu.":"Tamamlanan yürüyüş raporunu telefonunuzun paylaşım menüsüyle gönderebilirsiniz."):(language==="en"?"Save the completed hike report to your phone as an image.":"Tamamlanan yürüyüş raporunu telefonunuza görsel olarak kaydedebilirsiniz.")}</p><div className="report-ready-actions"><button onClick={()=>{downloadFile(shareFile);notify(language==="en"?"Report image saved":"Rapor fotoğraf olarak kaydedildi")}}>⇩ {language==="en"?"Save":"Kaydet"}</button><button className="primary" onClick={sharePreparedReport}>↗ {language==="en"?"Share":"Paylaş"}</button></div><button className="connect-share-cancel" onClick={()=>setShareFile(null)}>← {language==="en"?"Back to report":"Rapora dön"}</button></div></div>}{aerialOpen&&<AerialRouteReplay report={report} language={language} notify={notify} onClose={()=>setAerialOpen(false)}/>}</div>
+    return <div className={`walk-report-overlay ${participantHistory?"participant-history-report":""}`} role="dialog" aria-modal="true" aria-label="Yürüyüş raporu"><section className="walk-report-card">{reportMapPoints.length>1?<div className="walk-report-live-map"><RealRouteMap points={reportMapPoints} interactive layer="satellite" reportFit/></div>:<div className="report-map-empty">{language==="en"?"No recorded GPS route":"Kaydedilmiş GPS rotası yok"}</div>}<header><small>{report.clubName.toLocaleUpperCase(language==="en"?"en-US":"tr-TR")}</small><h1>{report.name}</h1><span>{new Intl.DateTimeFormat(language==="en"?"en-US":"tr-TR",{dateStyle:"long"}).format(new Date(report.completedAt))}</span><div className="walk-report-avatar" title={report.participantName}>{report.participantPhoto?<img src={report.participantPhoto} alt={`${report.participantName} profil fotoğrafı`}/>:<span>{report.participantName.split(" ").filter(Boolean).slice(0,2).map(v=>v[0]).join("")||"●"}</span>}</div></header><div className="walk-report-stats"><span><strong>{report.distanceKm.toLocaleString(language==="en"?"en-US":"tr-TR")} km</strong><small>{language==="en"?"DISTANCE":"MESAFE"}</small></span><span><strong>{routeSteps(report).toLocaleString(language==="en"?"en-US":"tr-TR")}</strong><small>{report.stepSource==="device"?(language==="en"?"STEPS":"ADIM"):(language==="en"?"EST. STEPS":"TAHMİNİ ADIM")}</small></span><span><strong>{formatDuration(report.durationSeconds)}</strong><small>{language==="en"?"TOTAL TIME":"TOPLAM SÜRE"}</small></span><span><strong>↑ {report.elevationGainM} m</strong><small>{language==="en"?"ELEVATION":"YÜKSELME"}</small></span><span><strong>{report.averageSpeedKmh.toLocaleString(language==="en"?"en-US":"tr-TR")} km/sa</strong><small>{language==="en"?"AVG. SPEED":"ORT. HIZ"}</small></span></div><footer><b>ConnectTrail</b></footer></section><div className="walk-report-actions social report-save-only"><button className="aerial-replay-open" disabled={!routeFinished} onClick={()=>routeFinished?setAerialOpen(true):notify(language==="en"?"Aerial replay opens after the route is completed":"Kuşbakışı tekrar parkur tamamlandıktan sonra açılır")}>⌁ {routeFinished?(language==="en"?"Aerial replay":"Kuşbakışı izle"):(language==="en"?"Available after finish":"Parkur bitince açılır")}</button><button className="report-share-button" data-combined-label={language==="en"?"↗⇩  Share / Save":"↗⇩  Paylaş / Kaydet"} onClick={()=>openReportAction()}>↗ {language==="en"?"Share":"Paylaş"}</button><button className="report-save-button" onClick={()=>openReportAction()}>⇩ {language==="en"?"Save":"Kaydet"}</button><button className="report-close-button" onClick={onClose}>{language==="en"?"Close":"Kapat"}</button></div><canvas ref={canvasRef} hidden/>{shareFile&&<div className="connect-share-dialog report-save-dialog" role="dialog" aria-modal="true"><div className="connect-share-sheet"><button className="connect-share-close" onClick={()=>setShareFile(null)}>×</button><div className="connect-share-brand report"><span>{reportAction==="share"?"↗":"⇩"}</span><div><small>CONNECTTRAIL</small><h3>{reportAction==="share"?(language==="en"?"Report is ready to share":"Rapor paylaşmaya hazır"):(language==="en"?"Report is ready":"Rapor kayda hazır")}</h3></div></div><div className="connect-share-preview"><canvas aria-hidden="true"/><div><strong>{report.name}</strong><span>{report.distanceKm.toLocaleString(language==="en"?"en-US":"tr-TR")} km · {formatDuration(report.durationSeconds)}</span></div></div><p>{reportAction==="share"?(language==="en"?"Share the completed hike report using your phone's sharing menu.":"Tamamlanan yürüyüş raporunu telefonunuzun paylaşım menüsüyle gönderebilirsiniz."):(language==="en"?"Save the completed hike report to your phone as an image.":"Tamamlanan yürüyüş raporunu telefonunuza görsel olarak kaydedebilirsiniz.")}</p><div className="report-ready-actions"><button onClick={()=>{downloadFile(shareFile);notify(language==="en"?"Report image saved":"Rapor fotoğraf olarak kaydedildi")}}>⇩ {language==="en"?"Save":"Kaydet"}</button><button className="primary" onClick={sharePreparedReport}>↗ {language==="en"?"Share":"Paylaş"}</button></div><button className="connect-share-cancel" onClick={()=>setShareFile(null)}>← {language==="en"?"Back to report":"Rapora dön"}</button></div></div>}{aerialOpen&&<AerialRouteReplay report={report} language={language} notify={notify} onClose={()=>setAerialOpen(false)} preparedVideo={aerialVideo} preparingPrepared={aerialPreparing}/>}</div>
 }
 
 const AERIAL_REPLAY_DURATION_MS=15000;
 
-function AerialRouteReplay({report,language,notify,onClose}:{report:WalkReportData;language:Language;notify:(s:string)=>void;onClose:()=>void}){
+function AerialRouteReplay({report,language,notify,onClose,preparedVideo=null,preparingPrepared=false}:{report:WalkReportData;language:Language;notify:(s:string)=>void;onClose:()=>void;preparedVideo?:File|null;preparingPrepared?:boolean}){
   const [progress,setProgress]=useState(0);
   const [playing,setPlaying]=useState(true);
   const [saving,setSaving]=useState(false);
-  const [videoExport,setVideoExport]=useState<File|null>(null);
+  const [videoExport,setVideoExport]=useState<File|null>(preparedVideo||null);
+  useEffect(()=>{if(preparedVideo)setVideoExport(preparedVideo)},[preparedVideo]);
   const [activePhoto,setActivePhoto]=useState<RoutePhoto|null>(null);
   const [photoScope,setPhotoScope]=useState<"mine"|"group">("mine");
   const [allRoutePhotos]=useState<RoutePhoto[]>(()=>{if(typeof window==="undefined")return[];try{const photos:RoutePhoto[]=JSON.parse(appStorage.getItem("patikayolcusu-live-route-photos")||"[]");return photos.filter(photo=>photo.routeName===report.name||photo.eventId===report.id)}catch{return[]}});
@@ -2948,52 +3390,23 @@ function AerialRouteReplay({report,language,notify,onClose}:{report:WalkReportDa
   useEffect(()=>{shownPhotos.current.clear();setActivePhoto(null);setProgress(0);const label=document.querySelector<HTMLElement>(".aerial-replay-overlay header em");if(!label)return;const mineText=language==="en"?"My photos":"Fotoğraflarım";const groupText=language==="en"?"Group photos":"Grup fotoğrafları";label.textContent=canViewGroup?`${photoScope==="mine"?mineText:groupText} · ${replayPhotos.length} · ${language==="en"?"tap to switch":"değiştirmek için dokun"}`:`${mineText} · ${replayPhotos.length}/5`;if(!canViewGroup)return;label.setAttribute("role","button");label.setAttribute("tabindex","0");const toggle=()=>setPhotoScope(value=>value==="mine"?"group":"mine");const key=(event:KeyboardEvent)=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();toggle()}};label.addEventListener("click",toggle);label.addEventListener("keydown",key);return()=>{label.removeEventListener("click",toggle);label.removeEventListener("keydown",key)}},[photoScope,canViewGroup,language,replayPhotos.length]);
   const replay=()=>{shownPhotos.current.clear();setActivePhoto(null);setProgress(0);setPlaying(true)};
   const locale=language==="en"?"en-US":"tr-TR";
-  const nativeVideoShare=(file:File)=>saveConnectTrailMedia(file,`ConnectTrail · ${report.name}`,"ConnectTrail kuşbakışı rota videosu");
   const saveReplay=async()=>{
-    if(saving)return;
+    if(saving||preparingPrepared)return;
     setSaving(true);
     notify(language==="en"?"Preparing aerial video…":"Kuşbakışı video hazırlanıyor…");
     try{
-    const canvas=document.createElement("canvas");canvas.width=1080;canvas.height=1920;const ctx=canvas.getContext("2d");if(!ctx)throw new Error("Canvas unavailable");
-    let avatar:HTMLImageElement|null=null;if(report.participantPhoto){try{avatar=new Image();avatar.crossOrigin="anonymous";avatar.src=report.participantPhoto;await avatar.decode()}catch{avatar=null}}
-    const pointAt=(pct:number)=>{let target=total*pct/100;for(let index=0;index<segments.length;index++){if(target<=segments[index]){const ratio=target/Math.max(.001,segments[index]);return{x:normalized[index].x+(normalized[index+1].x-normalized[index].x)*ratio,y:normalized[index].y+(normalized[index+1].y-normalized[index].y)*ratio,index,ratio}}target-=segments[index]}return{x:normalized.at(-1)!.x,y:normalized.at(-1)!.y,index:normalized.length-2,ratio:1}};
-    const map=await createReportMap(liveRoutePoints);const render=(pct:number)=>{ctx.drawImage(map.canvas,0,0);const current=pointAt(pct);const a=map.projected[Math.max(0,current.index)],b=map.projected[Math.min(map.projected.length-1,current.index+1)];if(a&&b){const x=a.x+(b.x-a.x)*current.ratio,y=a.y+(b.y-a.y)*current.ratio;ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(x,y,16,0,Math.PI*2);ctx.fill();ctx.fillStyle="#087b53";ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);ctx.fill()}drawReportOverlay(ctx,report.name,[`${(report.distanceKm*pct/100).toFixed(2)} km`,`${Math.round(routeSteps(report)*pct/100)} ${language==="en"?"steps":"adım"}`,formatDuration(Math.round(report.durationSeconds*pct/100)),`↑ ${Math.round(report.elevationGainM*pct/100)} m`],avatar,report.participantName)};
-    const safeName=report.name.replace(/[^a-z0-9ğüşöçıİĞÜŞÖÇ]+/gi,"-").toLocaleLowerCase("tr");
-    const capture=(canvas as HTMLCanvasElement&{captureStream?:(fps?:number)=>MediaStream}).captureStream;
-    if(typeof MediaRecorder==="undefined"||!capture)throw new Error("Video recording unavailable");
-    const mime=["video/mp4;codecs=avc1.42E01E","video/mp4","video/webm;codecs=vp9","video/webm;codecs=vp8","video/webm"].find(value=>MediaRecorder.isTypeSupported(value));
-    if(!mime)throw new Error("Video format unavailable");
-    const stream=capture.call(canvas,30);
-    let recorder:MediaRecorder;
-    try{recorder=new MediaRecorder(stream,{mimeType:mime})}catch(error){stream.getTracks().forEach(track=>track.stop());throw error}
-    const chunks:BlobPart[]=[];
-    const recorded=new Promise<Blob>((resolve,reject)=>{
-      recorder.ondataavailable=event=>{if(event.data.size)chunks.push(event.data)};
-      recorder.onerror=()=>reject(new Error("Video recording failed"));
-      recorder.onstop=()=>{const blob=new Blob(chunks,{type:mime.startsWith("video/mp4")?"video/mp4":"video/webm"});if(blob.size)resolve(blob);else reject(new Error("Empty video"))};
-    });
-    try{
-      render(0);
-      recorder.start();
-      const started=performance.now();
-      await new Promise<void>(resolve=>{const frame=(now:number)=>{const pct=Math.min(100,(now-started)/AERIAL_REPLAY_DURATION_MS*100);render(pct);if(pct<100)requestAnimationFrame(frame);else resolve()};requestAnimationFrame(frame)});
-      if(recorder.state!=="inactive")recorder.stop();
-      const blob=await recorded;
-      const extension=mime.startsWith("video/mp4")?"mp4":"webm";
-      const generatedFile=new File([blob],`${safeName}-kusbakisi.${extension}`,{type:blob.type});
-      try{if(await nativeVideoShare(generatedFile)){setVideoExport(null);notify(language==="en"?"Phone save menu opened":"Telefonun kaydetme menüsü açıldı");return}}catch{/* Offer the generated file in the dialog. */}
+      const generatedFile=await createAerialVideoFile(report,language);
+      try{if(await saveConnectTrailMedia(generatedFile,`ConnectTrail · ${report.name}`,"ConnectTrail kuşbakışı rota videosu")){setVideoExport(null);notify(language==="en"?"Phone save menu opened":"Telefonun kaydetme menüsü açıldı");return}}catch{/* Offer the generated file in the dialog. */}
       setVideoExport(generatedFile);
       notify(language==="en"?"Aerial video is ready":"Kuşbakışı video hazır");
-    }finally{if(recorder.state!=="inactive")recorder.stop();stream.getTracks().forEach(track=>track.stop())}
     }catch{notify(language==="en"?"Video could not be prepared on this device":"Bu cihazda video hazırlanamadı")}
     finally{setSaving(false)}
   };
-  const downloadVideo=()=>{if(!videoExport)return;const link=document.createElement("a");link.href=URL.createObjectURL(videoExport);link.download=videoExport.name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000)};
-  const shareVideo=async()=>{if(!videoExport)return;try{if(navigator.share&&navigator.canShare?.({files:[videoExport]})){await navigator.share({files:[videoExport],title:`ConnectTrail · ${report.name}`});return}}catch(error){if((error as Error).name==="AbortError")return}downloadVideo()};
-  return <div className="aerial-replay-overlay" role="dialog" aria-modal="true" aria-label={language==="en"?"Aerial route replay":"Kuşbakışı rota tekrarı"}><b className="aerial-report-brand">ConnectTrail</b><div className="aerial-live-map"><RealRouteMap points={liveRoutePoints} interactive={false} layer="satellite" followPoint={liveReplayPoint} reportFit/></div><header><div><small>{language==="en"?"ROUTE REPLAY":"PARKUR TEKRARI"}</small><h2>{report.name}</h2><em>{replayPhotos.length}/5 {language==="en"?"route photos":"rota fotoğrafı"}</em><div className="aerial-report-avatar" title={report.participantName}>{report.participantPhoto?<img src={report.participantPhoto} alt={`${report.participantName} profil fotoğrafı`}/>:<span>{report.participantName.split(" ").filter(Boolean).slice(0,2).map(v=>v[0]).join("")||"●"}</span>}</div></div><button className="aerial-close-top" onClick={onClose} aria-label={language==="en"?"Close":"Kapat"}>← {language==="en"?"Close":"Kapat"}</button></header><svg className="aerial-route" viewBox="0 0 100 100" preserveAspectRatio="none"><polyline className="aerial-route-shadow" points={normalized.map(point=>`${point.x},${point.y}`).join(" ")}/><polyline className="aerial-route-base" points={normalized.map(point=>`${point.x},${point.y}`).join(" ")}/><polyline className="aerial-route-progress" pathLength="100" style={{strokeDasharray:`${progress} ${100-progress}`}} points={normalized.map(point=>`${point.x},${point.y}`).join(" ")}/>{replayPhotos.map(photo=><circle key={photo.id} className="aerial-photo-point" cx={photo.x} cy={photo.y} r="1.5"/>)}<circle className="aerial-start" cx={normalized[0].x} cy={normalized[0].y} r="1.6"/><circle className="aerial-finish" cx={normalized.at(-1)?.x} cy={normalized.at(-1)?.y} r="1.6"/><g className="aerial-tracker" transform={`translate(${marker.x} ${marker.y})`}><circle r="3.8"/>{report.participantPhoto?<image href={report.participantPhoto} x="-3" y="-3" width="6" height="6" preserveAspectRatio="xMidYMid slice"/>:<text x="0" y="1.2" textAnchor="middle">●</text>}</g></svg>{activePhoto&&<aside className="aerial-photo-pop"><img src={activePhoto.dataUrl} alt=""/><div><b>{language==="en"?"ROUTE PHOTO":"ROTA FOTOĞRAFI"}</b><strong>{new Intl.DateTimeFormat(locale,{hour:"2-digit",minute:"2-digit"}).format(new Date(activePhoto.capturedAt))}</strong><small>{activePhoto.latitude.toFixed(5)}, {activePhoto.longitude.toFixed(5)}</small></div></aside>}<section className="aerial-live-stats"><span><strong>{(report.distanceKm*progress/100).toLocaleString(locale,{maximumFractionDigits:1})} km</strong><small>{language==="en"?"DISTANCE":"MESAFE"}</small></span><span><strong>{formatDuration(Math.round(report.durationSeconds*progress/100))}</strong><small>{language==="en"?"TIME":"SÜRE"}</small></span><span><strong>{Math.round(routeSteps(report)*progress/100).toLocaleString(locale)}</strong><small>{language==="en"?"STEPS":"ADIM"}</small></span><span><strong>↑ {Math.round(report.elevationGainM*progress/100)} m</strong><small>{language==="en"?"ELEVATION":"YÜKSELME"}</small></span></section><div className="aerial-timeline"><i style={{width:`${progress}%`}}/><span>{Math.round(progress)}%</span></div><footer><button onClick={()=>setPlaying(value=>!value)} disabled={Boolean(activePhoto)}>{playing?"Ⅱ":"▶"} {playing?(language==="en"?"Pause":"Duraklat"):(language==="en"?"Continue":"Devam")}</button><button onClick={replay}>↻ {language==="en"?"Replay":"Baştan izle"}</button><button className="aerial-save-video" disabled={saving} onClick={saveReplay}>⇩ {saving?(language==="en"?"Preparing…":"Hazırlanıyor…"):(language==="en"?"Save video":"Videoyu kaydet")}</button><button onClick={onClose}>{language==="en"?"Close":"Kapat"}</button></footer>{videoExport&&<div className="video-export-dialog"><section><button className="video-export-close" onClick={()=>setVideoExport(null)}>×</button><div className="video-export-icon">▶</div><small>CONNECTTRAIL</small><h3>{language==="en"?"Aerial video is ready":"Kuşbakışı video hazır"}</h3><p>{language==="en"?"The video will stay inside the app until you choose Share / Save.":"Video, siz Paylaş / Kaydet seçeneğine dokunana kadar uygulama içinde kalır."}</p><strong>{videoExport.name}</strong><button className="primary" onClick={shareVideo}>↗ {language==="en"?"Share / Save":"Paylaş / Kaydet"}</button><button onClick={downloadVideo}>⇩ {language==="en"?"Download video":"Videoyu indir"}</button><button onClick={()=>setVideoExport(null)}>← {language==="en"?"Back to replay":"Kuşbakışına dön"}</button></section></div>}</div>
+  const downloadVideo=()=>{if(videoExport)downloadConnectTrailFile(videoExport)};
+  const shareVideo=async()=>{if(!videoExport)return;const result=await shareConnectTrailFile(videoExport,`ConnectTrail · ${report.name}`,"ConnectTrail kuşbakışı rota videosu");if(result==="downloaded")notify(language==="en"?"Video downloaded. Attach it in WhatsApp Web.":"Video indirildi. WhatsApp Web'de dosyayı ekleyin.");else if(result==="shared")notify(language==="en"?"Share menu opened":"Paylaşım menüsü açıldı")};
+  return <div className="aerial-replay-overlay" role="dialog" aria-modal="true" aria-label={language==="en"?"Aerial route replay":"Kuşbakışı rota tekrarı"}><b className="aerial-report-brand">ConnectTrail</b><div className="aerial-live-map"><RealRouteMap points={liveRoutePoints} interactive={false} layer="satellite" followPoint={liveReplayPoint} reportFit/></div><header><div><small>{language==="en"?"ROUTE REPLAY":"PARKUR TEKRARI"}</small><h2>{report.name}</h2><em>{replayPhotos.length}/5 {language==="en"?"route photos":"rota fotoğrafı"}</em><div className="aerial-report-avatar" title={report.participantName}>{report.participantPhoto?<img src={report.participantPhoto} alt={`${report.participantName} profil fotoğrafı`}/>:<span>{report.participantName.split(" ").filter(Boolean).slice(0,2).map(v=>v[0]).join("")||"●"}</span>}</div></div><button className="aerial-close-top" onClick={onClose} aria-label={language==="en"?"Close":"Kapat"}>← {language==="en"?"Close":"Kapat"}</button></header><svg className="aerial-route" viewBox="0 0 100 100" preserveAspectRatio="none"><polyline className="aerial-route-shadow" points={normalized.map(point=>`${point.x},${point.y}`).join(" ")}/><polyline className="aerial-route-base" points={normalized.map(point=>`${point.x},${point.y}`).join(" ")}/><polyline className="aerial-route-progress" pathLength="100" style={{strokeDasharray:`${progress} ${100-progress}`}} points={normalized.map(point=>`${point.x},${point.y}`).join(" ")}/>{replayPhotos.map(photo=><circle key={photo.id} className="aerial-photo-point" cx={photo.x} cy={photo.y} r="1.5"/>)}<circle className="aerial-start" cx={normalized[0].x} cy={normalized[0].y} r="1.6"/><circle className="aerial-finish" cx={normalized.at(-1)?.x} cy={normalized.at(-1)?.y} r="1.6"/><g className="aerial-tracker" transform={`translate(${marker.x} ${marker.y})`}><circle r="3.8"/>{report.participantPhoto?<image href={report.participantPhoto} x="-3" y="-3" width="6" height="6" preserveAspectRatio="xMidYMid slice"/>:<text x="0" y="1.2" textAnchor="middle">●</text>}</g></svg>{activePhoto&&<aside className="aerial-photo-pop"><img src={activePhoto.dataUrl} alt=""/><div><b>{language==="en"?"ROUTE PHOTO":"ROTA FOTOĞRAFI"}</b><strong>{new Intl.DateTimeFormat(locale,{hour:"2-digit",minute:"2-digit"}).format(new Date(activePhoto.capturedAt))}</strong><small>{activePhoto.latitude.toFixed(5)}, {activePhoto.longitude.toFixed(5)}</small></div></aside>}<section className="aerial-live-stats"><span><strong>{(report.distanceKm*progress/100).toLocaleString(locale,{maximumFractionDigits:1})} km</strong><small>{language==="en"?"DISTANCE":"MESAFE"}</small></span><span><strong>{formatDuration(Math.round(report.durationSeconds*progress/100))}</strong><small>{language==="en"?"TIME":"SÜRE"}</small></span><span><strong>{Math.round(routeSteps(report)*progress/100).toLocaleString(locale)}</strong><small>{language==="en"?"STEPS":"ADIM"}</small></span><span><strong>↑ {Math.round(report.elevationGainM*progress/100)} m</strong><small>{language==="en"?"ELEVATION":"YÜKSELME"}</small></span></section><div className="aerial-timeline"><i style={{width:`${progress}%`}}/><span>{Math.round(progress)}%</span></div><footer><button onClick={()=>setPlaying(value=>!value)} disabled={Boolean(activePhoto)}>{playing?"Ⅱ":"▶"} {playing?(language==="en"?"Pause":"Duraklat"):(language==="en"?"Continue":"Devam")}</button><button onClick={replay}>↻ {language==="en"?"Replay":"Baştan izle"}</button><button className="aerial-save-video" disabled={saving||preparingPrepared} onClick={saveReplay}>⇩ {saving||preparingPrepared?(language==="en"?"Preparing…":"Hazırlanıyor…"):(language==="en"?"Save video":"Videoyu kaydet")}</button><button onClick={onClose}>{language==="en"?"Close":"Kapat"}</button></footer>{videoExport&&<div className="video-export-dialog"><section><button className="video-export-close" onClick={()=>setVideoExport(null)}>×</button><div className="video-export-icon">▶</div><small>CONNECTTRAIL</small><h3>{language==="en"?"Aerial video is ready":"Kuşbakışı video hazır"}</h3><p>{language==="en"?"The video will stay inside the app until you choose Share / Save.":"Video, siz Paylaş / Kaydet seçeneğine dokunana kadar uygulama içinde kalır."}</p><strong>{videoExport.name}</strong><button className="primary" onClick={shareVideo}>↗ {language==="en"?"Share on WhatsApp / Save":"WhatsApp'ta Paylaş / Kaydet"}</button><button onClick={downloadVideo}>⇩ {language==="en"?"Download video":"Videoyu indir"}</button><button onClick={()=>setVideoExport(null)}>← {language==="en"?"Back to replay":"Kuşbakışına dön"}</button></section></div>}</div>
 }
 
-function wrapCanvasText(ctx:CanvasRenderingContext2D,text:string,x:number,y:number,maxWidth:number,lineHeight:number){const words=text.split(" ");let line="";for(const word of words){const test=`${line}${word} `;if(ctx.measureText(test).width>maxWidth&&line){ctx.fillText(line,x,y);line=`${word} `;y+=lineHeight}else line=test}ctx.fillText(line,x,y)}
 
 function Clubs({notify,language}:{notify:(s:string)=>void;language:Language}) {
   const [clubs,setClubs]=useState<HikingClub[]>(hikingClubs);
@@ -3008,7 +3421,8 @@ function Clubs({notify,language}:{notify:(s:string)=>void;language:Language}) {
   const [country,setCountry]=useState("");
   const [province,setProvince]=useState("");
   const [district,setDistrict]=useState("");
-  useEffect(()=>{void loadDirectory();const refresh=()=>void loadDirectory();window.addEventListener("patikayolcusu-club-profile-updated",refresh);window.addEventListener("storage",refresh);return()=>{window.removeEventListener("patikayolcusu-club-profile-updated",refresh);window.removeEventListener("storage",refresh)}},[]);
+  const loadDirectoryRef=useRef(loadDirectory); loadDirectoryRef.current=loadDirectory;
+  useEffect(()=>{void loadDirectoryRef.current();const refresh=()=>void loadDirectoryRef.current();window.addEventListener("patikayolcusu-club-profile-updated",refresh);window.addEventListener("storage",refresh);return()=>{window.removeEventListener("patikayolcusu-club-profile-updated",refresh);window.removeEventListener("storage",refresh)}},[]);
   const locale=language==="en"?"en":"tr";
   const regionNames=new Intl.DisplayNames([locale],{type:"region"});
   const countries=Country.getAllCountries().map(item=>({...item,label:regionNames.of(item.isoCode)||item.name})).sort((a,b)=>a.label.localeCompare(b.label,locale));
@@ -3018,12 +3432,14 @@ function Clubs({notify,language}:{notify:(s:string)=>void;language:Language}) {
   const districts=country&&province?City.getCitiesOfState(country,province).sort((a,b)=>a.name.localeCompare(b.name,locale)):[];
   const normalized=(value:string)=>value.trim().toLocaleLowerCase(locale);
   const countryAliases=country?[selectedCountry?.name||"",new Intl.DisplayNames(["tr"],{type:"region"}).of(country)||"",new Intl.DisplayNames(["en"],{type:"region"}).of(country)||""].map(normalized):[];
-  const filtered=clubs.filter(club=>(!country||countryAliases.includes(normalized(club.country)))&&(!province||normalized(club.province)===normalized(selectedProvince?.name||""))&&(!district||normalized(club.district)===normalized(district)));
+  const hasLocationFilter=Boolean(country||province||district);
+  const isMemberClub=(club:HikingClub)=>Boolean(club.id&&(membership[club.id]==="member"||club.membershipStatus==="active"));
+  const filtered=hasLocationFilter?clubs.filter(club=>(!country||countryAliases.includes(normalized(club.country)))&&(!province||normalized(club.province)===normalized(selectedProvince?.name||""))&&(!district||normalized(club.district)===normalized(district))):clubs.filter(isMemberClub);
   const resetSearch=()=>{setCountry("");setProvince("");setDistrict("")};
   const copy=language==="en"?{
-    eyebrow:"COMMUNITY",title:"Find your hiking club",intro:"Discover trusted outdoor communities near you.",search:"Location filters",hint:"Choose a country, then narrow the results by region.",clear:"Clear filters",country:"Country",countryPick:"Select country",province:"State / Province",provincePick:"Select state or province",district:"District / City",districtPick:"Select district or city",all:"Recommended clubs",found:"clubs found",empty:"No registered club was found in this region",retry:"Try a nearby city or clear the filters.",members:"members",walks:"hikes",distance:"total distance",reviews:"reviews",join:"Request membership",sent:"Your membership request was sent to",location:"Location"
+    eyebrow:"COMMUNITY",title:"Find your hiking club",intro:"Discover trusted outdoor communities near you.",search:"Location filters",hint:"Choose a country, then narrow the results by region.",clear:"Clear filters",country:"Country",countryPick:"Select country",province:"State / Province",provincePick:"Select state or province",district:"District / City",districtPick:"Select district or city",all:"Your clubs",found:"clubs found",empty:"No registered club was found in this region",retry:"Try a nearby city or clear the filters.",noMembership:"You are not a member of any club yet",noMembershipHint:"Choose a country, state or city to search for clubs.",members:"members",walks:"hikes",distance:"total distance",reviews:"reviews",join:"Request membership",sent:"Your membership request was sent to",location:"Location"
   }:{
-    eyebrow:"TOPLULUK",title:"Yürüyüş kulübünü bul",intro:"Yakınındaki güvenilir doğa topluluklarını keşfet.",search:"Konum filtreleri",hint:"Önce ülkeyi seç, ardından bölgeyi daralt.",clear:"Filtreleri temizle",country:"Ülke",countryPick:"Ülke seçin",province:"İl / Eyalet",provincePick:"İl veya eyalet seçin",district:"İlçe / Şehir",districtPick:"İlçe veya şehir seçin",all:"Önerilen kulüpler",found:"kulüp bulundu",empty:"Bu bölgede kayıtlı kulüp bulunamadı",retry:"Yakın bir bölgeyi deneyebilir veya filtreleri temizleyebilirsin.",members:"üye",walks:"yürüyüş",distance:"toplam mesafe",reviews:"değerlendirme",join:"Üyelik talebi gönder",sent:"Üyelik talebiniz gönderildi:",location:"Konum"
+    eyebrow:"TOPLULUK",title:"Yürüyüş kulübünü bul",intro:"Yakınındaki güvenilir doğa topluluklarını keşfet.",search:"Konum filtreleri",hint:"Önce ülkeyi seç, ardından bölgeyi daralt.",clear:"Filtreleri temizle",country:"Ülke",countryPick:"Ülke seçin",province:"İl / Eyalet",provincePick:"İl veya eyalet seçin",district:"İlçe / Şehir",districtPick:"İlçe veya şehir seçin",all:"Üye olduğun kulüpler",found:"kulüp bulundu",empty:"Bu bölgede kayıtlı kulüp bulunamadı",retry:"Yakın bir bölgeyi deneyebilir veya filtreleri temizleyebilirsin.",noMembership:"Henüz bir kulübe üye değilsiniz",noMembershipHint:"Kulüp aramak için ülke, il veya ilçe seçin.",members:"üye",walks:"yürüyüş",distance:"toplam mesafe",reviews:"değerlendirme",join:"Üyelik talebi gönder",sent:"Üyelik talebiniz gönderildi:",location:"Konum"
   };
   const activeLocation=[district,selectedProvince?.name,country?regionNames.of(country):""].filter(Boolean).join(" · ");
   return <div className="page clubs-page">{leaveClub&&<Modal danger title={language==="en"?"End membership?":"Üyeliğiniz sonlandırılsın mı?"} text={leaveClub.name} confirm={language==="en"?"End my membership":"Üyeliğimi sonlandır"} onCancel={()=>setLeaveClub(null)} onConfirm={()=>void changeMembership(leaveClub,"left")}/>}
@@ -3039,8 +3455,8 @@ function Clubs({notify,language}:{notify:(s:string)=>void;language:Language}) {
         <label><span>{copy.district}</span><div><i aria-hidden="true">⌾</i><select value={district} disabled={!province} onChange={e=>setDistrict(e.target.value)}><option value="">{copy.districtPick}</option>{districts.map(item=><option key={`${item.name}-${item.latitude}-${item.longitude}`} value={item.name}>{item.name}</option>)}</select></div></label>
       </div>
     </section>
-    <div className="club-results-title"><div><strong>{country ? `${filtered.length} ${copy.found}` : copy.all}</strong>{activeLocation&&<small><i>⌖</i>{activeLocation}</small>}</div><span>{filtered.length}</span></div>
-    {clubsLoading?<div className="club-search-empty"><span>⌖</span><strong>{language==="en"?"Loading clubs…":"Kulüpler yükleniyor…"}</strong></div>:filtered.length?<div className="people clubs">{filtered.map(club=>{const initials=club.name.split(" ").filter(Boolean).slice(0,2).map(word=>word[0]).join("");const isOwnClub=club.name===ownClubName;const status=club.id?membership[club.id]:undefined;return <article key={club.id||club.name} className={`club-discovery-card${isOwnClub?" member-club-card":""}`}><header><span className="club-logo">{isOwnClub&&ownClubImage?<img src={ownClubImage} alt={`${club.name} logosu`}/>:initials}</span><div className="club-card-copy"><strong>{club.name}</strong><span className="club-score"><b>★ {club.rating.toFixed(1)}</b><i>{club.reviews} {copy.reviews}</i></span></div></header><div className="club-location-detail" aria-label={copy.location}><span><small>{copy.country}</small><b>{club.country||"—"}</b></span><span><small>{copy.province}</small><b>{club.province||"—"}</b></span><span><small>{copy.district}</small><b>{club.district||"—"}</b></span></div><div className="club-public-stats"><span><b>{club.members.toLocaleString(locale)}</b><small>{copy.members}</small></span><span><b>{club.walks}</b><small>{copy.walks}</small></span><span><b>{club.kilometers.toLocaleString(locale)} km</b><small>{copy.distance}</small></span></div><button className="club-join-button" disabled={status==="pending"||membershipBusy===club.id} onClick={()=>status==="member"?setLeaveClub(club):void changeMembership(club,"pending")}><span>{status==="pending"?(language==="en"?"Awaiting club approval":"Kulüp onayı bekliyor"):status==="member"?(language==="en"?"End my membership":"Üyeliğimi sonlandır"):status==="rejected"?(language==="en"?"Apply again":"Yeniden başvur"):copy.join}</span><b>›</b></button></article>})}</div>:<div className="club-search-empty"><span>⌖</span><strong>{copy.empty}</strong><small>{copy.retry}</small>{country&&<button onClick={resetSearch}>{copy.clear}</button>}</div>}
+    <div className="club-results-title"><div><strong>{hasLocationFilter ? `${filtered.length} ${copy.found}` : copy.all}</strong>{activeLocation&&<small><i>⌖</i>{activeLocation}</small>}</div><span>{filtered.length}</span></div>
+    {clubsLoading?<div className="club-search-empty"><span>⌖</span><strong>{language==="en"?"Loading clubs…":"Kulüpler yükleniyor…"}</strong></div>:filtered.length?<div className="people clubs">{filtered.map(club=>{const initials=club.name.split(" ").filter(Boolean).slice(0,2).map(word=>word[0]).join("");const isOwnClub=club.name===ownClubName;const status=club.id?membership[club.id]:undefined;return <article key={club.id||club.name} className={`club-discovery-card${isOwnClub?" member-club-card":""}`}><header><span className="club-logo">{isOwnClub&&ownClubImage?<img src={ownClubImage} alt={`${club.name} logosu`}/>:initials}</span><div className="club-card-copy"><strong>{club.name}</strong><span className="club-score"><b>★ {club.rating.toFixed(1)}</b><i>{club.reviews} {copy.reviews}</i></span></div></header><div className="club-location-detail" aria-label={copy.location}><span><small>{copy.country}</small><b>{club.country||"—"}</b></span><span><small>{copy.province}</small><b>{club.province||"—"}</b></span><span><small>{copy.district}</small><b>{club.district||"—"}</b></span></div><div className="club-public-stats"><span><b>{club.members.toLocaleString(locale)}</b><small>{copy.members}</small></span><span><b>{club.walks}</b><small>{copy.walks}</small></span><span><b>{club.kilometers.toLocaleString(locale)} km</b><small>{copy.distance}</small></span></div><button className="club-join-button" disabled={status==="pending"||membershipBusy===club.id} onClick={()=>status==="member"?setLeaveClub(club):void changeMembership(club,"pending")}><span>{status==="pending"?(language==="en"?"Awaiting club approval":"Kulüp onayı bekliyor"):status==="member"?(language==="en"?"End my membership":"Üyeliğimi sonlandır"):status==="rejected"?(language==="en"?"Apply again":"Yeniden başvur"):copy.join}</span><b>›</b></button></article>})}</div>:<div className="club-search-empty"><span>⌖</span><strong>{hasLocationFilter?copy.empty:copy.noMembership}</strong><small>{hasLocationFilter?copy.retry:copy.noMembershipHint}</small>{country&&<button onClick={resetSearch}>{copy.clear}</button>}</div>}
   </div>
 }
 
@@ -3104,6 +3520,7 @@ function PersonalRouteCompletionReport({route,language,onClose}:{route:PersonalR
   try{participantPhoto=String(JSON.parse(appStorage.getItem("patikayolcusu-participant-profile")||"{}").photo||"")}catch{}
   const participantName=currentProfileName()||"Katılımcı";
   const aerialReport=personalRouteReplayReport(route,participantName,participantPhoto);
+  const {video:aerialVideo,preparing:aerialPreparing}=useAerialVideoPreparation(aerialReport,language,route.points.length>1);
   const averageSpeed=route.averageSpeedKmh||Number((route.distanceKm/Math.max(route.durationMinutes/60,1/60)).toFixed(1));
   const estimatedSteps=estimateSteps(route.distanceKm).toLocaleString(tr?"tr-TR":"en-US");
   const stats=[`${route.distanceKm.toLocaleString(tr?"tr-TR":"en-US",{maximumFractionDigits:2})} km`,duration,`${averageSpeed.toLocaleString(tr?"tr-TR":"en-US",{maximumFractionDigits:1})} km/${tr?"sa":"h"}`,`${estimatedSteps} ${tr?"adım":"steps"}`,`↑ ${Math.round(elevation.gain)} m`];
@@ -3115,7 +3532,7 @@ function PersonalRouteCompletionReport({route,language,onClose}:{route:PersonalR
     {notice&&<small className="personal-route-report-notice">{notice}</small>}
     <b className="personal-route-report-brand">ConnectTrail</b>
     <div className="personal-route-report-actions"><button type="button" className="aerial-replay-open" onClick={()=>setAerialOpen(true)}>{tr?"Kuşbakışı raporu aç":"Open aerial report"}</button><button type="button" onClick={onClose}>{tr?"Kapat":"Close"}</button><button type="button" className="primary" onClick={()=>void saveOrShare()}>{tr?"Resim olarak kaydet":"Save as image"}</button></div>
-    {aerialOpen&&<AerialRouteReplay report={aerialReport} language={language} notify={setNotice} onClose={()=>setAerialOpen(false)}/>}
+    {aerialOpen&&<AerialRouteReplay report={aerialReport} language={language} notify={setNotice} onClose={()=>setAerialOpen(false)} preparedVideo={aerialVideo} preparingPrepared={aerialPreparing}/>}
   </div>;
 }
 
@@ -3177,16 +3594,16 @@ function ParticipantRoutesPanel({language,notify,openCreator=false,onCreatorOpen
     eyebrow:"PERSONAL ROUTES",title:"My routes",intro:"Plan a route in advance or record it with GPS while walking.",plan:"Plan a route",record:"Record while walking",drafts:"Drafts and saved routes",empty:"You have not saved a route yet.",routeName:"Route name",start:"Start",finish:"Finish",type:"Route type",distance:"Distance calculated from map (km)",duration:"Estimated duration",hour:"Hours",minute:"Minutes",notes:"Notes",saveDraft:"Save draft",save:"Save route",cancel:"Cancel",gpsTitle:"GPS route recording",gpsIntro:"Your path, duration and distance are recorded with your phone's location permission.",startGps:"Start recording",pause:"Pause",resume:"Resume",finishGps:"Finish and save",suggest:"Suggest to club",suggested:"Under review",saved:"Saved",draft:"Draft",planned:"Planned",recorded:"GPS recording",locationError:"Location could not be obtained. Check your phone's location permission and connection.",required:"Enter a route name and set start and finish points on the map.",savedNotice:"The route was saved to your personal archive.",suggestNotice:"The route was sent for club review. It will not be published as an event until approved.",gpsNeedName:"Enter a route name to save the recording.",gpsNeedPoint:"No GPS point has been recorded yet."
   };
   useEffect(()=>{try{const stored=JSON.parse(appStorage.getItem(personalRouteStorageKey)||"[]") as PersonalRoutePlan[];if(Array.isArray(stored))setRoutes(stored)}catch{}let active=true;void syncLegacyRouteArchive(currentProfileName()||"Katılımcı").then(archived=>{if(!active)return;const remote=archived.filter(route=>route.status!=="deleted").map(routeToPersonalPlan).sort((a,b)=>new Date(b.updatedAt).getTime()-new Date(a.updatedAt).getTime());setRoutes(remote);appStorage.setItem(personalRouteStorageKey,JSON.stringify(remote));window.dispatchEvent(new Event("connecttrail-personal-routes-updated"))}).catch(()=>{});return()=>{active=false}},[]);
-  useEffect(()=>{if(!navigator.geolocation)return;navigator.geolocation.getCurrentPosition(position=>{const point={lat:position.coords.latitude,lon:position.coords.longitude,ele:position.coords.altitude??undefined};setPlanningStartLocation(point);setPlannedPoints(current=>current.length?current:[point]);setStartName(current=>current||(tr?"Mevcut konumum":"My current location"))},()=>{},{enableHighAccuracy:true,timeout:12000,maximumAge:10000})},[]);
+  useEffect(()=>{if(!navigator.geolocation)return;navigator.geolocation.getCurrentPosition(position=>{const point={lat:position.coords.latitude,lon:position.coords.longitude,ele:position.coords.altitude??undefined};setPlanningStartLocation(point);setPlannedPoints(current=>current.length?current:[point]);setStartName(current=>current||(tr?"Mevcut konumum":"My current location"))},()=>{},{enableHighAccuracy:true,timeout:12000,maximumAge:10000})},[tr]);
   useEffect(()=>()=>{if(watchRef.current!==null)navigator.geolocation?.clearWatch(watchRef.current);if(navigationWatchRef.current!==null)navigator.geolocation?.clearWatch(navigationWatchRef.current);if(navigationOrientationRef.current)window.removeEventListener("deviceorientation",navigationOrientationRef.current);if(timerRef.current)clearInterval(timerRef.current);void wakeLockRef.current?.release().catch(()=>{})},[]);
   const persist=(next:PersonalRoutePlan[])=>{setRoutes(next);appStorage.setItem(personalRouteStorageKey,JSON.stringify(next));window.dispatchEvent(new Event("connecttrail-personal-routes-updated"))};
   const addRoute=(item:PersonalRoutePlan)=>{let existing=routes;try{const stored=JSON.parse(appStorage.getItem(personalRouteStorageKey)||"[]") as PersonalRoutePlan[];if(Array.isArray(stored)&&stored.length){const merged=[...stored,...routes].filter((route,index,all)=>all.findIndex(candidate=>candidate.id===route.id)===index);existing=merged}}catch{}persist([item,...existing.filter(route=>route.id!==item.id)])};
   const saveOrShareGpx=async(route:PersonalRoutePlan)=>{const xmlEscape=(value:string)=>value.replace(/[<>&"']/g,char=>({"<":"&lt;",">":"&gt;","&":"&amp;",'"':"&quot;","'":"&apos;"}[char]||char));const routeActivity=activityInfo[route.activity||"walk"];const trackPoints=route.points.map(point=>`<trkpt lat="${point.lat}" lon="${point.lon}">${typeof point.ele==="number"?`<ele>${point.ele}</ele>`:""}</trkpt>`).join("");const gpx=`<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="ConnectTrail" xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>${xmlEscape(route.name)}</name><desc>${xmlEscape(tr?routeActivity.tr:routeActivity.en)}</desc></metadata><trk><name>${xmlEscape(route.name)}</name><type>${xmlEscape(route.activity||"walk")}</type><trkseg>${trackPoints}</trkseg></trk></gpx>`;const fileName=`${route.name.trim().replace(/[\\/:*?"<>|]+/g,"-")||"ConnectTrail-rota"}.gpx`;const file=new File([gpx],fileName,{type:"application/gpx+xml"});if(navigator.share&&(!navigator.canShare||navigator.canShare({files:[file]}))){try{await navigator.share({title:route.name,text:`${route.name} · ${tr?routeActivity.tr:routeActivity.en}`,files:[file]});return}catch(error){if((error as Error).name==="AbortError")return}}const url=URL.createObjectURL(file);const link=document.createElement("a");link.href=url;link.download=fileName;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);notify(tr?`“${route.name}” GPX olarak kaydedildi`:`“${route.name}” saved as GPX`)};
   const deleteRoute=async(route:PersonalRoutePlan)=>{if(!window.confirm((tr?'“':'“')+route.name+(tr?'” rotası silinsin mi?':'” route?')))return;try{const params=route.routeKey?'routeKey='+encodeURIComponent(route.routeKey):'id='+route.id;const response=await apiFetch('/api/routes?'+params,{method:'DELETE'});if(!response.ok)throw new Error();const next=routes.filter(item=>item.routeKey?item.routeKey!==route.routeKey:item.id!==route.id);persist(next);if(selectedRouteId===route.id)setSelectedRouteId(next[0]?.id??null);try{const suggestions:PersonalRoutePlan[]=JSON.parse(appStorage.getItem('connecttrail-route-suggestions')||'[]');appStorage.setItem('connecttrail-route-suggestions',JSON.stringify(suggestions.filter(item=>item.id!==route.id)))}catch{}notify(tr?'Rota silindi':'Route deleted')}catch{notify(tr?'Rota silinemedi · İnternet bağlantısını kontrol edin':'Could not delete route · Check your connection')}};
-  const routingControls=routeType==="Gidiş-dönüş"&&plannedPoints.length>1
+  const routingControls=useMemo(()=>routeType==="Gidiş-dönüş"&&plannedPoints.length>1
     ? [...plannedPoints,plannedPoints[0]]
-    : plannedPoints;
-  useEffect(()=>{if(routingControls.length<2){setPlannedRouteShape([]);setDistance("");setRouteCalculationError("");setRouteCalculating(false);return}const controller=new AbortController();const timer=setTimeout(async()=>{setRouteCalculating(true);setRouteCalculationError("");setPlannedRouteShape([]);try{const response=await apiFetch("/api/walking-route",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({points:routingControls,activity}),signal:controller.signal});const data=await response.json() as {points?:RoutePoint[];distanceKm?:number;durationSeconds?:number;error?:string};if(!response.ok||!data.points?.length)throw new Error(data.error||"route");setPlannedRouteShape(data.points);setDistance(Number(data.distanceKm||personalRouteDistance(data.points)).toFixed(2));const totalMinutes=Math.max(1,Math.round(Number(data.durationSeconds||0)/60));setHours(String(Math.floor(totalMinutes/60)));setMinutes(String(totalMinutes%60))}catch(error){if((error as Error).name!=="AbortError"){setPlannedRouteShape([]);setDistance("");setRouteCalculationError(tr?((error as Error).message === "Failed to fetch" ? "İnternet bağlantısını kontrol edip yeniden deneyin." : (error as Error).message === "route" ? "Rota servisi geçerli bir yanıt vermedi. Yeniden deneyin." : (error as Error).message):"Route calculation failed. Please check your connection and retry.")}}finally{if(!controller.signal.aborted)setRouteCalculating(false)}},550);return()=>{clearTimeout(timer);controller.abort()}},[plannedPoints,routeType,language,activity]);
+    : plannedPoints,[routeType,plannedPoints]);
+  useEffect(()=>{if(routingControls.length<2){setPlannedRouteShape([]);setDistance("");setRouteCalculationError("");setRouteCalculating(false);return}const controller=new AbortController();const timer=setTimeout(async()=>{setRouteCalculating(true);setRouteCalculationError("");setPlannedRouteShape([]);try{const response=await apiFetch("/api/walking-route",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({points:routingControls,activity}),signal:controller.signal});const data=await response.json() as {points?:RoutePoint[];distanceKm?:number;durationSeconds?:number;error?:string};if(!response.ok||!data.points?.length)throw new Error(data.error||"route");setPlannedRouteShape(data.points);setDistance(Number(data.distanceKm||personalRouteDistance(data.points)).toFixed(2));const totalMinutes=Math.max(1,Math.round(Number(data.durationSeconds||0)/60));setHours(String(Math.floor(totalMinutes/60)));setMinutes(String(totalMinutes%60))}catch(error){if((error as Error).name!=="AbortError"){setPlannedRouteShape([]);setDistance("");setRouteCalculationError(tr?((error as Error).message === "Failed to fetch" ? "İnternet bağlantısını kontrol edip yeniden deneyin." : (error as Error).message === "route" ? "Rota servisi geçerli bir yanıt vermedi. Yeniden deneyin." : (error as Error).message):"Route calculation failed. Please check your connection and retry.")}}finally{if(!controller.signal.aborted)setRouteCalculating(false)}},550);return()=>{clearTimeout(timer);controller.abort()}},[routingControls,language,activity,tr]);
   const updatePlannedPoints=(next:RoutePoint[])=>{setPlannedPoints(next);if(next.length===0){setStartName("");setEndName("")}else{if(!startName)setStartName(tr?"Harita başlangıcı":"Map start");if(next.length>1&&!endName)setEndName(tr?"Harita bitişi":"Map finish")}};
   const resetForm=()=>{setName("");setStartName("");setEndName("");setRouteType("Tek yön");setDistance("");setHours("");setMinutes("");setNotes("");setPlannedPoints([]);setPlanningStartLocation(null);setPlannedRouteShape([]);setRouteCalculationError("")};
   const savePlanned=async(status:"draft"|"saved")=>{if(!name.trim()){notify(copy.gpsNeedName);return}if(plannedPoints.length<2||plannedRouteShape.length<2||routeCalculating){notify(routeCalculating?(tr?`${activeActivity.tr} rotası hesaplanıyor · Lütfen bekleyin`:`${activeActivity.en} route is being calculated · Please wait`):(tr?"Haritada başlangıç ve bitiş noktalarını belirleyin.":"Set start and finish points on the map."));return}const now=new Date().toISOString();const id=Date.now();const distanceKm=Number(distance)||Number(personalRouteDistance(plannedRouteShape).toFixed(2));const durationMinutes=Math.max(1,(Number(hours)||0)*60+(Number(minutes)||0));const automatic=calculateRouteMetrics(plannedRouteShape,distanceKm,durationMinutes,activity);const item:PersonalRoutePlan={id,routeKey:"planner:"+id,name:name.trim(),mode:"planned",status,activity,startName:startName.trim()||(tr?"Harita başlangıcı":"Map start"),endName:endName.trim()||(tr?"Harita bitişi":"Map finish"),routeType:inferPersonalRouteType(plannedRouteShape),distanceKm,durationMinutes,averageSpeedKmh:automatic.averageSpeedKmh,difficulty:automatic.difficulty,notes:notes.trim(),points:plannedRouteShape,createdAt:now,updatedAt:now};try{const response=await apiFetch("/api/routes",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({...item,routeMode:item.mode,durationSeconds:durationMinutes*60,movingDurationSeconds:durationMinutes*60,guideName:currentProfileName(),points:plannedRouteShape.map(point=>[point.lon,point.lat,point.ele]),elevationProfile:plannedRouteShape.map(point=>point.ele).filter((value):value is number=>typeof value==="number"),completedAt:now})});if(!response.ok)throw new Error();const saved=routeToPersonalPlan(await response.json() as SavedRoute);addRoute(saved);setSelectedRouteId(saved.id);if(status==="saved")setCompletedRoute(saved);setNameDialogMode(null);resetForm();if(status==="draft")setView("list");notify(status==="saved"?(tr?"Rota kaydedildi · Rapor hazır":"Route saved · Report ready"):copy.savedNotice)}catch{notify(tr?"Rota sunucuya kaydedilemedi. Bağlantıyı kontrol edip tekrar deneyin.":"Route could not be saved to the server. Check the connection and try again.")}};
@@ -3201,10 +3618,12 @@ function ParticipantRoutesPanel({language,notify,openCreator=false,onCreatorOpen
   const startRecording=()=>{stopHardware();appStorage.removeItem(activePersonalRouteRecordingKey);const startedAt=Date.now();recordedPointsRef.current=[];lastRecordingRenderAtRef.current=0;appStorage.setItem(activePersonalRouteRecordingKey,JSON.stringify({points:[],elapsedSeconds:0,startedAt,activity,paused:false,savedAt:startedAt}));completedRecordingRef.current=null;setRecordedPoints([]);setElapsedSeconds(0);setRecordStartedAt(startedAt);setRecording(true);setPaused(false);beginWatch();void startConnectTrailBackgroundTracking(startedAt,"personal");startElapsedTimer();void holdScreenAwake()};
   const togglePause=()=>{if(paused){setPaused(false);beginWatch();if(recordStartedAt)void startConnectTrailBackgroundTracking(recordStartedAt,"personal");startElapsedTimer();void holdScreenAwake()}else{setPaused(true);void stopConnectTrailBackgroundTracking();if(watchRef.current!==null)navigator.geolocation.clearWatch(watchRef.current);watchRef.current=null;if(timerRef.current)clearInterval(timerRef.current);timerRef.current=null;lastTimerTickRef.current=null;releaseScreenAwake()}};
   const stopHardware=()=>{recordSessionRef.current+=1;void stopConnectTrailBackgroundTracking();if(watchRef.current!==null)navigator.geolocation?.clearWatch(watchRef.current);watchRef.current=null;if(timerRef.current)clearInterval(timerRef.current);timerRef.current=null;lastTimerTickRef.current=null;releaseScreenAwake();setRecording(false);setPaused(false)};
-  useEffect(()=>{try{const saved=JSON.parse(appStorage.getItem(activePersonalRouteRecordingKey)||"null") as {points?:RoutePoint[];elapsedSeconds?:number;startedAt?:number;activity?:PersonalRouteActivity;paused?:boolean;savedAt?:number}|null;if(!saved?.startedAt||!Array.isArray(saved.points))return;const shouldResume=!saved.paused;const recoveredElapsed=Math.max(0,Number(saved.elapsedSeconds)||0)+(shouldResume&&saved.savedAt?Math.max(0,Math.floor((Date.now()-saved.savedAt)/1000)):0);recordedPointsRef.current=saved.points;setRecordedPoints(saved.points);setElapsedSeconds(recoveredElapsed);setRecordStartedAt(saved.startedAt);setActivity(saved.activity||"walk");setPlanMode("record");setView("plan");setPaused(Boolean(saved.paused));setRecording(shouldResume);if(shouldResume){beginWatch();void startConnectTrailBackgroundTracking(saved.startedAt,"personal");startElapsedTimer();void holdScreenAwake()}}catch{}},[]);
+  const beginWatchRef=useRef(beginWatch); beginWatchRef.current=beginWatch;
+  useEffect(()=>{try{const saved=JSON.parse(appStorage.getItem(activePersonalRouteRecordingKey)||"null") as {points?:RoutePoint[];elapsedSeconds?:number;startedAt?:number;activity?:PersonalRouteActivity;paused?:boolean;savedAt?:number}|null;if(!saved?.startedAt||!Array.isArray(saved.points))return;const shouldResume=!saved.paused;const recoveredElapsed=Math.max(0,Number(saved.elapsedSeconds)||0)+(shouldResume&&saved.savedAt?Math.max(0,Math.floor((Date.now()-saved.savedAt)/1000)):0);recordedPointsRef.current=saved.points;setRecordedPoints(saved.points);setElapsedSeconds(recoveredElapsed);setRecordStartedAt(saved.startedAt);setActivity(saved.activity||"walk");setPlanMode("record");setView("plan");setPaused(Boolean(saved.paused));setRecording(shouldResume);if(shouldResume){beginWatchRef.current();void startConnectTrailBackgroundTracking(saved.startedAt,"personal");startElapsedTimer();void holdScreenAwake()}}catch{}},[]);
   useEffect(()=>{const syncBackgroundRecording=(force=false)=>{const now=Date.now();if(!force&&now-lastBackgroundSyncAtRef.current<5000)return;lastBackgroundSyncAtRef.current=now;try{const saved=JSON.parse(appStorage.getItem(activePersonalRouteRecordingKey)||"null") as {points?:RoutePoint[];elapsedSeconds?:number;startedAt?:number;savedAt?:number}|null;if(!saved?.startedAt||!Array.isArray(saved.points))return;let pointsChanged=false;if(saved.points.length>recordedPointsRef.current.length){recordedPointsRef.current=saved.points;pointsChanged=true}if(pointsChanged)publishRecordedPoints();setRecordStartedAt(current=>current||saved.startedAt!);if(saved.savedAt)setElapsedSeconds(current=>Math.max(current,Math.max(0,Math.floor((Date.now()-saved.startedAt!)/1000))))}catch{}};const onLocation=()=>syncBackgroundRecording();const onVisibility=()=>{if(document.visibilityState==="visible")syncBackgroundRecording(true)};syncBackgroundRecording(true);window.addEventListener("connecttrail-background-location",onLocation);document.addEventListener("visibilitychange",onVisibility);return()=>{window.removeEventListener("connecttrail-background-location",onLocation);document.removeEventListener("visibilitychange",onVisibility)}},[]);
-  useEffect(()=>{if(recordStartedAt===null||(!recording&&!paused))return;const persistRecording=()=>{try{appStorage.setItem(activePersonalRouteRecordingKey,JSON.stringify({points:recordedPointsRef.current,elapsedSeconds:Math.max(elapsedSeconds,Math.floor((Date.now()-recordStartedAt)/1000)),startedAt:recordStartedAt,activity,paused,savedAt:Date.now()}))}catch{}};persistRecording();const timer=window.setInterval(persistRecording,10000);window.addEventListener("pagehide",persistRecording);return()=>{window.clearInterval(timer);window.removeEventListener("pagehide",persistRecording);persistRecording()}},[recordStartedAt,recording,paused,activity]);
-  useEffect(()=>{const resumeVisibleRecording=()=>{if(document.visibilityState==="visible"&&recording&&!paused){beginWatch();if(!timerRef.current)startElapsedTimer();void holdScreenAwake()}};document.addEventListener("visibilitychange",resumeVisibleRecording);return()=>document.removeEventListener("visibilitychange",resumeVisibleRecording)},[recording,paused]);
+  const elapsedSecondsRef=useRef(elapsedSeconds); elapsedSecondsRef.current=elapsedSeconds;
+  useEffect(()=>{if(recordStartedAt===null||(!recording&&!paused))return;const persistRecording=()=>{try{appStorage.setItem(activePersonalRouteRecordingKey,JSON.stringify({points:recordedPointsRef.current,elapsedSeconds:Math.max(elapsedSecondsRef.current,Math.floor((Date.now()-recordStartedAt)/1000)),startedAt:recordStartedAt,activity,paused,savedAt:Date.now()}))}catch{}};persistRecording();const timer=window.setInterval(persistRecording,10000);window.addEventListener("pagehide",persistRecording);return()=>{window.clearInterval(timer);window.removeEventListener("pagehide",persistRecording);persistRecording()}},[recordStartedAt,recording,paused,activity]);
+  useEffect(()=>{const resumeVisibleRecording=()=>{if(document.visibilityState==="visible"&&recording&&!paused){beginWatchRef.current();if(!timerRef.current)startElapsedTimer();void holdScreenAwake()}};document.addEventListener("visibilitychange",resumeVisibleRecording);return()=>document.removeEventListener("visibilitychange",resumeVisibleRecording)},[recording,paused]);
   const saveRecording=async()=>{if(!name.trim()){notify(copy.gpsNeedName);return}const completed=completedRecordingRef.current;let finalPoints=completed?.points||recordedPointsRef.current;if(finalPoints.length>1&&finalPoints.length<=5000&&finalPoints.filter(point=>Number.isFinite(point.ele)).length<2){try{const response=await apiFetch("/api/route-elevation",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({points:finalPoints.map(point=>({lat:point.lat,lon:point.lon}))})});if(response.ok){const data=await response.json() as {elevations?:number[]};if(data.elevations?.length===finalPoints.length&&data.elevations.every(Number.isFinite))finalPoints=finalPoints.map((point,index)=>({...point,ele:data.elevations![index]}))}}catch{}}const finalElapsed=completed?.elapsedSeconds??elapsedSeconds;const finalStartedAt=completed?.startedAt??recordStartedAt;if(finalPoints.length===0){notify(copy.gpsNeedPoint);return}stopHardware();const now=new Date().toISOString();const distanceKm=Number(personalRouteDistance(finalPoints).toFixed(2));const durationMinutes=Math.max(1,Math.round(finalElapsed/60));const id=Date.now();const automatic=calculateRouteMetrics(finalPoints,distanceKm,durationMinutes,activity);const item:PersonalRoutePlan={id,routeKey:"planner:"+id,name:name.trim(),mode:"recorded",status:"saved",activity,startName:startName.trim()||(tr?"GPS başlangıcı":"GPS start"),endName:endName.trim()||(tr?"GPS bitişi":"GPS finish"),routeType:inferPersonalRouteType(finalPoints),distanceKm,durationMinutes,averageSpeedKmh:automatic.averageSpeedKmh,difficulty:automatic.difficulty,notes:notes.trim(),points:finalPoints,createdAt:finalStartedAt?new Date(finalStartedAt).toISOString():now,updatedAt:now};try{const response=await apiFetch("/api/routes",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({...item,routeMode:item.mode,durationSeconds:durationMinutes*60,movingDurationSeconds:durationMinutes*60,stepCount:activity==="bike"?0:estimateSteps(distanceKm),elevationGainM:personalRouteElevation(finalPoints)?.gain||0,minElevationM:personalRouteElevation(finalPoints)?.min||0,maxElevationM:personalRouteElevation(finalPoints)?.max||0,guideName:currentProfileName(),points:finalPoints.map(point=>[point.lon,point.lat,point.ele]),elevationProfile:finalPoints.map(point=>point.ele).filter((value):value is number=>typeof value==="number"),completedAt:item.createdAt})});if(!response.ok)throw new Error();const saved=routeToPersonalPlan(await response.json() as SavedRoute);addRoute(saved);setSelectedRouteId(saved.id);setCompletedRoute(saved);completedRecordingRef.current=null;setNameDialogMode(null);resetForm();recordedPointsRef.current=[];setRecordedPoints([]);setElapsedSeconds(0);setRecordStartedAt(null);setPlanMode("plan");appStorage.removeItem(activePersonalRouteRecordingKey);notify(tr?"GPS kaydı bulut arşivine kaydedildi · Rapor hazır":"GPS recording saved to your cloud archive · Report ready")}catch{notify(tr?"GPS kaydı sunucuya kaydedilemedi. Bağlantıyı kontrol edin; kayıt bu ekranda bekliyor.":"GPS route could not be saved to the server. Check your connection; the recording is still available here.")}};
   const requestPlannedName=()=>{if(plannedPoints.length<2){notify(tr?"Haritada başlangıç ve bitiş noktalarını belirleyin.":"Set start and finish points on the map.");return}setName("");setNameDialogMode("planned")};
   const requestRecordedName=()=>{const finalPoints=recordedPointsRef.current;if(finalPoints.length===0){notify(copy.gpsNeedPoint);return}completedRecordingRef.current={points:[...finalPoints],elapsedSeconds,startedAt:recordStartedAt};stopHardware();appStorage.removeItem(activePersonalRouteRecordingKey);recordedPointsRef.current=[];setRecordedPoints([]);setElapsedSeconds(0);setRecordStartedAt(null);setName("");setNameDialogMode("recorded")};
@@ -3245,7 +3664,7 @@ function ParticipantRoutesPanel({language,notify,openCreator=false,onCreatorOpen
       </div>
     </>}
     {completedRoute&&<PersonalRouteCompletionReport route={completedRoute} language={language} onClose={closeCompletionReport}/>}    {activityDialogOpen&&<div className="route-activity-dialog" role="dialog" aria-modal="true" aria-labelledby="route-activity-title"><div><button type="button" className="route-activity-close" onClick={()=>setActivityDialogOpen(false)} aria-label={tr?"Kapat":"Close"}>×</button><span className="route-activity-mark">⌁</span><h2 id="route-activity-title">{tr?"Aktivite seç":"Choose activity"}</h2><p>{tr?"Rota hangi aktivite için oluşturulacak?":"What activity is this route for?"}</p><div className="route-activity-grid">{(["walk","run","bike"] as PersonalRouteActivity[]).map(item=><button type="button" key={item} onClick={()=>beginActivity(item)}><span>{activityInfo[item].icon}</span><strong>{tr?activityInfo[item].tr:activityInfo[item].en}</strong><small>{item==="bike"?(tr?"Bisiklet yollarını kullanır":"Uses cycle-friendly roads"):(tr?"Yaya ve patika yollarını kullanır":"Uses pedestrian paths and trails")}</small></button>)}</div></div></div>}
-    {nameDialogMode&&createPortal(<div className="route-name-dialog" role="dialog" aria-modal="true" aria-labelledby="route-name-title"><div><span>{activeActivity.icon}</span><h2 id="route-name-title">{tr?"Rotaya ad ver":"Name your route"}</h2><label>{copy.routeName}<input autoFocus value={name} maxLength={80} onChange={event=>setName(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&name.trim()&&(nameDialogMode!=="planned"||(plannedRouteShape.length>1&&!routeCalculating))){nameDialogMode==="planned"?savePlanned("saved"):saveRecording()}}} placeholder={tr?"Örn. Ballıkayalar rotası":"e.g. Ballıkayalar route"}/></label><small>{nameDialogMode==="planned"&&(routeCalculating||plannedRouteShape.length<2)?<b>{routeCalculationError||(tr?`${activeActivity.tr} yolu hesaplanıyor…`:`Calculating ${activeActivity.en.toLowerCase()} route…`)}</b>:<>{tr?"Algılanan tür":"Detected type"}: <b>{inferPersonalRouteType(nameDialogMode==="planned"?plannedRouteShape:namingPoints)}</b></>}</small><div className="route-name-actions"><button type="button" onClick={cancelNameDialog}>{copy.cancel}</button><button type="button" className="primary" disabled={!name.trim()||(nameDialogMode==="planned"&&(plannedRouteShape.length<2||routeCalculating))} onClick={()=>nameDialogMode==="planned"?savePlanned("saved"):saveRecording()}>{tr?"Kaydet":"Save"}</button></div></div></div>,document.body)}
+    {nameDialogMode&&createPortal(<div className="route-name-dialog" role="dialog" aria-modal="true" aria-labelledby="route-name-title"><div><span>{activeActivity.icon}</span><h2 id="route-name-title">{tr?"Rotaya ad ver":"Name your route"}</h2><label>{copy.routeName}<input autoFocus value={name} maxLength={80} onChange={event=>setName(event.target.value)} onKeyDown={event=>{if(event.key==="Enter"&&name.trim()&&(nameDialogMode!=="planned"||(plannedRouteShape.length>1&&!routeCalculating))){if(nameDialogMode==="planned")savePlanned("saved");else saveRecording();}}} placeholder={tr?"Örn. Ballıkayalar rotası":"e.g. Ballıkayalar route"}/></label><small>{nameDialogMode==="planned"&&(routeCalculating||plannedRouteShape.length<2)?<b>{routeCalculationError||(tr?`${activeActivity.tr} yolu hesaplanıyor…`:`Calculating ${activeActivity.en.toLowerCase()} route…`)}</b>:<>{tr?"Algılanan tür":"Detected type"}: <b>{inferPersonalRouteType(nameDialogMode==="planned"?plannedRouteShape:namingPoints)}</b></>}</small><div className="route-name-actions"><button type="button" onClick={cancelNameDialog}>{copy.cancel}</button><button type="button" className="primary" disabled={!name.trim()||(nameDialogMode==="planned"&&(plannedRouteShape.length<2||routeCalculating))} onClick={()=>nameDialogMode==="planned"?savePlanned("saved"):saveRecording()}>{tr?"Kaydet":"Save"}</button></div></div></div>,document.body)}
     {view==="plan"&&<div className="route-builder"><div className="route-builder-preview"><span className="route-preview-start">A</span><i/><span className="route-preview-finish">B</span><b>{tr?"Planlama önizlemesi":"Planning preview"}</b></div><div className="route-builder-form"><label>{copy.routeName}<input value={name} onChange={e=>setName(e.target.value)} /></label><div className="two"><label>{copy.start}<input value={startName} onChange={e=>setStartName(e.target.value)}/></label><label>{copy.finish}<input value={endName} onChange={e=>setEndName(e.target.value)}/></label></div><div className="two"><label>{copy.type}<select value={routeType} onChange={e=>{const next=e.target.value as RouteType;setRouteType(next);if(next==="Gidiş-dönüş")setEndName(tr?"Başlangıç noktasına dönüş":"Return to start");else setEndName("")}}><option>Tek yön</option><option>Gidiş-dönüş</option></select></label><label>{copy.distance}<input inputMode="decimal" value={distance} onChange={e=>setDistance(e.target.value)}/></label></div><div className="route-duration-fields"><span>{copy.duration}</span><label>{copy.hour}<input inputMode="numeric" maxLength={2} value={hours} onChange={e=>setHours(e.target.value.replace(/\D/g,"").slice(0,2))}/></label><label>{copy.minute}<input inputMode="numeric" maxLength={2} value={minutes} onChange={e=>setMinutes(String(Math.min(59,Number(e.target.value.replace(/\D/g,"")))) )}/></label></div><label>{copy.notes}<textarea value={notes} onChange={e=>setNotes(e.target.value)}/></label><div className="route-builder-actions"><button onClick={()=>{resetForm();setView("list")}}>{copy.cancel}</button><button onClick={()=>savePlanned("draft")}>{copy.saveDraft}</button><button className="primary" onClick={()=>savePlanned("saved")}>{copy.save}</button></div></div></div>}
   </section>
 }
@@ -3259,7 +3678,7 @@ type Guide = { name:string; phone:string; email?:string; pending:boolean; identi
 
 const guideProfiles: Record<string,{identity:string;photo:string}> = {};
 
-function Profile({role,language,canManageClub,onSwitchView,notify,onChangePassword,onStartHistoryRoute,initialParticipantPanel,onInitialPanelConsumed}:{role:Role;language:Language;canManageClub:boolean;onSwitchView:(role:Role)=>void;notify:(s:string)=>void;onChangePassword:(newPassword:string)=>Promise<void>;onStartHistoryRoute:(route:SavedRoute)=>void;initialParticipantPanel?:ParticipantProfilePanel|null;onInitialPanelConsumed?:()=>void}) {
+function Profile({role,language,canManageClub,notify,onChangePassword,onStartHistoryRoute,initialParticipantPanel,onInitialPanelConsumed}:{role:Role;language:Language;canManageClub:boolean;onSwitchView:(role:Role)=>void;notify:(s:string)=>void;onChangePassword:(newPassword:string)=>Promise<void>;onStartHistoryRoute:(route:SavedRoute)=>void;initialParticipantPanel?:ParticipantProfilePanel|null;onInitialPanelConsumed?:()=>void}) {
   const [participantPanel,setParticipantPanel]=useState<ParticipantProfilePanel>(initialParticipantPanel||null);
   useEffect(()=>{if(role!=="club"&&initialParticipantPanel){setParticipantPanel(initialParticipantPanel);onInitialPanelConsumed?.()}},[initialParticipantPanel,role,onInitialPanelConsumed]);
   const accountPhoto=useAccountPhoto();
@@ -3269,6 +3688,14 @@ function Profile({role,language,canManageClub,onSwitchView,notify,onChangePasswo
   const [consents,setConsents]=useState({liveLocation:true,backgroundLocation:true,health:false,clubSharing:true,promotional:false,whatsapp:false});
   const [deleteAccountConfirm,setDeleteAccountConfirm]=useState(false);
   const [profileTab,setProfileTab]=useState<ClubProfileTab|null>(null);
+  useEffect(()=>{
+    if(role!=="club"||!profileTab)return;
+    const frame=window.requestAnimationFrame(()=>{
+      const panel=document.querySelector<HTMLElement>(".club-profile-page > .profile-panel");
+      panel?.scrollIntoView({behavior:"smooth",block:"start"});
+    });
+    return()=>window.cancelAnimationFrame(frame);
+  },[role,profileTab]);
   const [clubImage,setClubImage]=useState("");
   const [clubProfile,setClubProfile]=useState<ClubProfile>({name:"",description:"",phone:"",phoneCountryCode:"TR",phoneNational:"",email:"",country:"",province:"",district:"",instagram:"",facebook:""});
   const [clubProfileSaveError,setClubProfileSaveError]=useState("");
@@ -3336,7 +3763,7 @@ function Profile({role,language,canManageClub,onSwitchView,notify,onChangePasswo
     };
     void load();return()=>{active=false}
   },[]);
-  useEffect(()=>{try{const saved=appStorage.getItem("patikayolcusu-consents");if(saved)setConsents(current=>({...current,...JSON.parse(saved)}))}catch{}},[]);
+  useEffect(()=>{const apply=()=>{const savedConsents=readUserPreference("consents");if(savedConsents)setConsents(current=>({...current,...savedConsents}));const savedAlerts=readUserPreference("participantAlerts");if(savedAlerts)setParticipantAlerts(current=>({...current,...savedAlerts}));const dismissed=readUserPreference("dismissedHistoryRoutes");if(Array.isArray(dismissed))setDismissedHistoryRouteIds(dismissed)};apply();window.addEventListener("connecttrail-user-preferences-updated",apply);return()=>window.removeEventListener("connecttrail-user-preferences-updated",apply)},[]);
   const [legacyClubImage,setLegacyClubImage]=useState("");
   useEffect(()=>{setLegacyClubImage(appStorage.getItem("patikayolcusu-club-image")||"");let active=true;const refresh=()=>{const clubId=activeClubId();const query=clubId?`&clubId=${encodeURIComponent(clubId)}`:"";void apiFetch(`/api/club-logo?meta=1${query}`,{headers:clubAuthHeaders(),cache:"no-store"}).then(async response=>response.ok?await response.json() as {url?:string}:null).then(data=>{if(active)setClubImage(typeof data?.url==="string"?data.url:"")}).catch(()=>{if(active)setClubImage("")})};refresh();window.addEventListener("patikayolcusu-club-image-updated",refresh);window.addEventListener("patikayolcusu-club-profile-updated",refresh);return()=>{active=false;window.removeEventListener("patikayolcusu-club-image-updated",refresh);window.removeEventListener("patikayolcusu-club-profile-updated",refresh)}},[]);
   useEffect(()=>{
@@ -3350,14 +3777,12 @@ function Profile({role,language,canManageClub,onSwitchView,notify,onChangePasswo
   useEffect(()=>{if(role!=="club")return;let active=true;const importOldProfileFields=async()=>{let local:Guide[]=[];try{local=JSON.parse(appStorage.getItem("patikayolcusu-guides")||"[]")}catch{};if(!local.some(guide=>Boolean(guide.identity)||String(guide.photo||"").startsWith("data:")))return;try{const response=await apiFetch("/api/club-data",{cache:"no-store"});if(!response.ok)return;const data=await response.json() as {guides?:Guide[]};const remote=Array.isArray(data.guides)?data.guides:[];const byPhone=new Map(remote.map(guide=>[String(guide.phone||"").replace(/\D/g,""),guide]));const needsImport=local.filter(guide=>{const existing=byPhone.get(String(guide.phone||"").replace(/\D/g,""));return existing&&!existing.profileSynced&&((Boolean(guide.identity)&&!existing.identity)||(String(guide.photo||"").startsWith("data:")&&!existing.photo))});if(!needsImport.length)return;const imported=await apiFetch("/api/club-data",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"legacy.profiles.import",guides:needsImport})});if(!imported.ok||!active)return;const refreshed=await apiFetch("/api/club-data",{cache:"no-store"});if(!refreshed.ok)return;const latest=await refreshed.json() as {guides?:Guide[]};if(!active||!Array.isArray(latest.guides))return;const remoteByPhone=new Map(latest.guides.map(guide=>[String(guide.phone||"").replace(/\D/g,""),guide]));const merged=local.map(guide=>{const server=remoteByPhone.get(String(guide.phone||"").replace(/\D/g,""));return {...guide,...server,identity:server?.profileSynced?server.identity:(server?.identity||guide.identity||""),photo:server?.profileSynced?server.photo:(server?.photo||guide.photo||"")}});setGuides(merged);appStorage.setItem("patikayolcusu-guides",JSON.stringify(merged))}catch{}};void importOldProfileFields();return()=>{active=false}},[role]);
   useEffect(()=>{const load=()=>{try{const saved=JSON.parse(appStorage.getItem("patikayolcusu-club-admin-notifications")||"[]");setMemberUpdates(Array.isArray(saved)?saved.slice(0,20):[])}catch{setMemberUpdates([])}};load();window.addEventListener("patikayolcusu-club-admin-notifications-updated",load);window.addEventListener("storage",load);return()=>{window.removeEventListener("patikayolcusu-club-admin-notifications-updated",load);window.removeEventListener("storage",load)}},[]);
   useEffect(()=>{const load=()=>{try{const saved=JSON.parse(appStorage.getItem(clubNotificationPreferencesKey())||"{}");setClubNotificationPreferences(current=>({...current,...saved}))}catch{setClubNotificationPreferences({eventApplication:true,attendanceChange:true,safetyAlerts:true,routeSummary:true})}};load();window.addEventListener("storage",load);return()=>window.removeEventListener("storage",load)},[role]);
-  useEffect(()=>{try{const saved=JSON.parse(appStorage.getItem("patikayolcusu-security")||"{}");setTwoFactor(Boolean(saved.twoFactor));setCriticalApproval(saved.criticalApproval!==false);setRetentionDays(saved.retentionDays||"30");setManager(saved.manager||currentProfileName());setManagerAssistant(saved.managerAssistant||"")}catch{}},[]);
-  useEffect(()=>{try{const saved=appStorage.getItem("patikayolcusu-club-reviews");if(saved)setReviews(JSON.parse(saved))}catch{}},[]);
+  useEffect(()=>{if(role!=="club")return;let active=true;const apply=(settings:Record<string,unknown>)=>{if(!active)return;setTwoFactor(Boolean(settings.twoFactor));setCriticalApproval(settings.criticalApproval!==false);setRetentionDays(String(settings.retentionDays||"30"));setManager(String(settings.manager||currentProfileName()));setManagerAssistant(String(settings.managerAssistant||""))};let local:Record<string,unknown>={};try{local=JSON.parse(appStorage.getItem("patikayolcusu-security")||"{}")}catch{}apply(local);void apiFetch("/api/club-settings",{cache:"no-store"}).then(async response=>{if(!response.ok)return;const data=await response.json() as {settings?:Record<string,unknown>};if(!data.settings)return;const merged={...local,...data.settings};try{appStorage.setItem("patikayolcusu-security",JSON.stringify(merged))}catch{}apply(merged)}).catch(()=>{});return()=>{active=false}},[role]);
+  useEffect(()=>{let active=true;const merge=(local:ClubReview[],remote:ClubReview[])=>{const map=new Map<string,ClubReview>();[...remote,...local].forEach(item=>{if(item&&typeof item.event==="string")map.set(String(item.id??`${item.event}:${item.createdAt}`),item)});return[...map.values()]};const load=async()=>{let local:ClubReview[]=[];try{const saved=appStorage.getItem("patikayolcusu-club-reviews");if(saved)local=JSON.parse(saved)}catch{}if(active&&local.length)setReviews(local);try{const response=await apiFetch("/api/club-data",{cache:"no-store"});if(!response.ok)return;const data=await response.json() as {reviews?:ClubReview[];myReviewedEvents?:string[]};if(!active)return;const {migrated,cleanedLocal}=await migrateLocalClubReviews(local,Array.isArray(data.myReviewedEvents)?data.myReviewedEvents:[]);if(!active)return;const serverEventSet=new Set(Array.isArray(data.myReviewedEvents)?data.myReviewedEvents:[]);const pendingLocal=cleanedLocal.filter(item=>item&&typeof item.event==="string"&&appStorage.getItem(`patikayolcusu-reviewed:${item.event}`)==="1"&&!serverEventSet.has(item.event));if(Array.isArray(data.reviews)||migrated.length){const merged=merge([...migrated,...pendingLocal],data.reviews||[]);setReviews(merged);try{appStorage.setItem("patikayolcusu-club-reviews",JSON.stringify(merged))}catch{}}if(Array.isArray(data.myReviewedEvents)||migrated.length)setReviewedEvents(current=>[...new Set([...current,...[...(data.myReviewedEvents||[]),...migrated.map(item=>item.event)].filter(Boolean)])])}catch{}};const refresh=()=>{void load()};void load();window.addEventListener("patikayolcusu-reviews-updated",refresh);window.addEventListener("focus",refresh);return()=>{active=false;window.removeEventListener("patikayolcusu-reviews-updated",refresh);window.removeEventListener("focus",refresh)}},[]);
   useEffect(()=>{setReviewedEvents(["Ballıkayalar Kanyonu","Polonezköy Orman Rotası","Belgrad Ormanı Parkuru"].filter(name=>appStorage.getItem(`patikayolcusu-reviewed:${name}`)))},[]);
   useEffect(()=>{const loadParticipantRoutes=()=>{try{const archived=JSON.parse(appStorage.getItem("patikayolcusu-participant-routes")||"[]") as SavedRoute[];const planned=JSON.parse(appStorage.getItem(personalRouteStorageKey)||"[]") as PersonalRoutePlan[];const converted=(Array.isArray(planned)?planned:[]).filter(route=>route.status!=="draft").map(route=>{const elevation=personalRouteElevation(route.points||[]);return{id:route.id,routeKey:route.routeKey||("planner:"+route.id),name:route.name,completedAt:route.updatedAt||route.createdAt,distanceKm:route.distanceKm,durationSeconds:Math.max(60,route.durationMinutes*60),movingDurationSeconds:Math.max(60,route.durationMinutes*60),elevationGainM:elevation?.gain||0,minElevationM:elevation?.min||0,maxElevationM:elevation?.max||0,averageSpeedKmh:route.averageSpeedKmh||0,maxSpeedKmh:route.averageSpeedKmh||0,routeType:route.routeType,activity:route.activity||"walk",guideName:participantProfile.name,points:(route.points||[]).map(point=>[point.lon,point.lat] as [number,number]),elevationProfile:(route.points||[]).map(point=>point.ele).filter((value):value is number=>typeof value==="number")} satisfies SavedRoute});const plannedById=new Map((Array.isArray(planned)?planned:[]).map(route=>[route.id,route]));const archivedWithActivity=(Array.isArray(archived)?archived:[]).map(route=>({...route,activity:route.activity||plannedById.get(route.id)?.activity||"walk"}));const merged=[...archivedWithActivity,...converted].filter((route,index,all)=>all.findIndex(item=>item.id===route.id)===index).sort((a,b)=>new Date(b.completedAt).getTime()-new Date(a.completedAt).getTime());setParticipantRoutes(merged)}catch{setParticipantRoutes([])}};loadParticipantRoutes();let active=true;void syncLegacyRouteArchive(participantProfile.name||"Katılımcı").then(routes=>{if(!active)return;const merged=routes.filter(route=>route.status!=="deleted").map(route=>{const id=route.routeKey?.startsWith("walk-report:")?Number(route.routeKey.slice("walk-report:".length)):route.id;return{...route,id:Number.isFinite(id)?id:route.id} as SavedRoute}).sort((a,b)=>new Date(b.completedAt).getTime()-new Date(a.completedAt).getTime());setParticipantRoutes(merged)}).catch(()=>{});window.addEventListener("connecttrail-personal-routes-updated",loadParticipantRoutes);window.addEventListener("storage",loadParticipantRoutes);return()=>{active=false;window.removeEventListener("connecttrail-personal-routes-updated",loadParticipantRoutes);window.removeEventListener("storage",loadParticipantRoutes)}},[participantProfile.name]);
   useEffect(()=>{const loadCompletedWalks=()=>{try{const reports:WalkReportData[]=JSON.parse(appStorage.getItem("patikayolcusu-walk-reports")||"[]");const routes=reports.filter(report=>report&&Number.isFinite(report.id)&&report.name&&report.completedAt&&(!report.eligibleParticipants?.length||report.eligibleParticipants.includes(participantProfile.name))).map(report=>({...report} as SavedRoute));setCompletedParticipantRoutes(routes);setReviewedEvents(current=>[...new Set([...current,...routes.filter(route=>appStorage.getItem(`patikayolcusu-reviewed:${route.name}`)).map(route=>route.name)])])}catch{setCompletedParticipantRoutes([])}void syncLegacyRouteArchive(participantProfile.name||"Katılımcı").then(archive=>{const remote=archive.filter(route=>route.status!=="deleted"&&(route.status==="completed"||route.routeKey?.startsWith("walk-report:"))).map(route=>{const metadata=route.metadata||{};const routeId=route.routeKey?.startsWith("walk-report:")?Number(route.routeKey.slice("walk-report:".length)):route.id;return{...route,id:Number.isFinite(routeId)?routeId:route.id,clubName:String(metadata.clubName||route.clubName||""),sweepName:String(metadata.sweepName||route.sweepName||""),participantName:String(metadata.participantName||route.participantName||participantProfile.name||"Katılımcı"),participantPhoto:String(metadata.participantPhoto||route.participantPhoto||""),eligibleParticipants:Array.isArray(metadata.eligibleParticipants)?metadata.eligibleParticipants as string[]:route.eligibleParticipants||[],sharedReport:Boolean(route.sharedReport),canDelete:route.canDelete!==false} as WalkReportData}).filter(route=>route.sharedReport||!route.eligibleParticipants?.length||route.eligibleParticipants.includes(participantProfile.name));setCompletedParticipantRoutes(remote);setReviewedEvents(current=>[...new Set([...current,...remote.filter(route=>appStorage.getItem(`patikayolcusu-reviewed:${route.name}`)).map(route=>route.name)])])}).catch(()=>{})};loadCompletedWalks();window.addEventListener("patikayolcusu-walk-reports-updated",loadCompletedWalks);window.addEventListener("patikayolcusu-member-profile-updated",loadCompletedWalks);window.addEventListener("storage",loadCompletedWalks);return()=>{window.removeEventListener("patikayolcusu-walk-reports-updated",loadCompletedWalks);window.removeEventListener("patikayolcusu-member-profile-updated",loadCompletedWalks);window.removeEventListener("storage",loadCompletedWalks)}},[participantProfile.name]);
-  useEffect(()=>{try{setDismissedHistoryRouteIds(JSON.parse(appStorage.getItem("patikayolcusu-dismissed-history-routes")||"[]"))}catch{setDismissedHistoryRouteIds([])}},[]);
-  const saveSecurity=(next:Record<string,unknown>)=>{const value={twoFactor,criticalApproval,retentionDays,manager,managerAssistant,...next};appStorage.setItem("patikayolcusu-security",JSON.stringify(value));notify("Güvenlik ayarı kaydedildi")};
-  const openAdminPicker=(role:AdminRole)=>{setAdminRoleOpen(role);setSelectedAdmin(role==="manager"?manager:managerAssistant)};
+  const saveSecurity=async(next:Record<string,unknown>)=>{const value={twoFactor,criticalApproval,retentionDays,manager,managerAssistant,...next};try{appStorage.setItem("patikayolcusu-security",JSON.stringify(value))}catch{/* Yerel önbellek yazılamadı. */}try{const response=await apiFetch("/api/club-settings",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({settings:value})});if(!response.ok)throw new Error();notify("Güvenlik ayarı kaydedildi")}catch{notify("Güvenlik ayarı kaydedilemedi · Bağlantıyı kontrol edin")}};
   const assignAdmin=()=>{if(!adminRoleOpen||!selectedAdmin)return;if(adminRoleOpen==="manager"&&selectedAdmin===managerAssistant){notify("Yönetici ve yönetici yardımcısı farklı kişiler olmalı");return}if(adminRoleOpen==="assistant"&&selectedAdmin===manager){notify("Yönetici ve yönetici yardımcısı farklı kişiler olmalı");return}if(adminRoleOpen==="manager"){setManager(selectedAdmin);saveSecurity({manager:selectedAdmin})}else{setManagerAssistant(selectedAdmin);saveSecurity({managerAssistant:selectedAdmin})}setAdminRoleOpen(null);notify(adminRoleOpen==="manager"?"Kulüp yöneticisi güncellendi":"Yönetici yardımcısı güncellendi")};
   const changePassword=async()=>{if(passwords.next.length<8){notify("Yeni şifre en az 8 karakter olmalı");return}if(passwords.next!==passwords.repeat){notify("Yeni şifreler birbiriyle eşleşmiyor");return}try{await onChangePassword(passwords.next);setPasswords({current:"",next:"",repeat:""});setSecurityPanel(null);notify("Şifre başarıyla değiştirildi")}catch(error){notify(error instanceof Error?error.message:"Şifre değiştirilemedi")}};
   const changeParticipantPassword=async(event:React.FormEvent)=>{event.preventDefault();setParticipantPasswordError("");if(passwords.next.length<8){setParticipantPasswordError("Yeni şifre en az 8 karakter olmalı.");return}if(passwords.next!==passwords.repeat){setParticipantPasswordError("Yeni şifreler birbiriyle eşleşmiyor.");return}setParticipantPasswordBusy(true);try{await onChangePassword(passwords.next);setPasswords({current:"",next:"",repeat:""})}catch(error){setParticipantPasswordError(error instanceof Error?error.message:"Şifre değiştirilemedi.")}finally{setParticipantPasswordBusy(false)}};
@@ -3410,12 +3835,13 @@ function Profile({role,language,canManageClub,onSwitchView,notify,onChangePasswo
     }catch(error){const message=error instanceof Error?error.message:"Kulüp bilgileri kaydedilemedi · Tekrar deneyin";setClubProfileSaveError(`${message} Girdiğiniz bilgiler bu cihazda taslak olarak korunuyor.`);notify("Kulüp bilgileri kaydedilemedi · Ayrıntı aşağıda")}
   };
   const selectedSocialEvent=socialEvents.find(event=>event.id===socialEventId)||null;
+  const selectedSocialEventRef=useRef(selectedSocialEvent);
+  selectedSocialEventRef.current=selectedSocialEvent;
   const socialEventDate=(event:ManagedEvent)=>event.rawDate?new Intl.DateTimeFormat(language==="en"?"en-US":"tr-TR",{dateStyle:"long"}).format(new Date(`${event.rawDate}T12:00:00`)):event.date;
   const socialEventName=(name:string)=>language==="en"?name.replace(/ Kanyonu?/g," Canyon").replace(/ Yürüyüşü?$/," Hike").replace(/ Orman Parkuru$/," Forest Route"):name;
-  useEffect(()=>{const photos=selectedSocialEvent?.photos||[];const defaults=[photos.find(photo=>photo.id===selectedSocialEvent?.coverPhotoId),...photos].filter((photo,index,array)=>photo&&array.findIndex(item=>item?.id===photo.id)===index).slice(0,2) as EventPhoto[];setSelectedPosterPhotoIds(defaults.map(photo=>photo.id));setSocialPoster("")},[socialEventId]);
+  useEffect(()=>{const selectedSocialEvent=selectedSocialEventRef.current;const photos=selectedSocialEvent?.photos||[];const defaults=[photos.find(photo=>photo.id===selectedSocialEvent?.coverPhotoId),...photos].filter((photo,index,array)=>photo&&array.findIndex(item=>item?.id===photo.id)===index).slice(0,2) as EventPhoto[];setSelectedPosterPhotoIds(defaults.map(photo=>photo.id));setSocialPoster("")},[socialEventId]);
   const togglePosterPhoto=(id:string)=>{setSocialPoster("");setSelectedPosterPhotoIds(current=>current.includes(id)?current.filter(photoId=>photoId!==id):current.length<2?[...current,id]:(notify("Afiş için en fazla 2 fotoğraf seçebilirsiniz"),current))};
   const loadPosterImage=(src:string)=>new Promise<HTMLImageElement>((resolve,reject)=>{const image=new Image();image.crossOrigin="anonymous";image.onload=()=>resolve(image);image.onerror=reject;image.src=src});
-  const posterText=(ctx:CanvasRenderingContext2D,text:string,x:number,y:number,maxWidth:number,lineHeight:number,maxLines=3)=>{const words=text.split(/\s+/);let line="",lineNo=0;for(const word of words){const trial=line?`${line} ${word}`:word;if(ctx.measureText(trial).width>maxWidth&&line){ctx.fillText(line,x,y+lineNo*lineHeight);line=word;lineNo++;if(lineNo>=maxLines-1)break}else line=trial}if(lineNo<maxLines){const fitted=ctx.measureText(line).width<=maxWidth?line:`${line.slice(0,Math.max(1,line.length-2))}…`;ctx.fillText(fitted,x,y+lineNo*lineHeight)}};
   const makeSocialPoster=async()=>{
     if(!selectedSocialEvent){notify("Afiş oluşturmak için yayında bir etkinlik bulunmuyor");return}
     setPosterBusy(true);
@@ -3424,8 +3850,6 @@ function Profile({role,language,canManageClub,onSwitchView,notify,onChangePasswo
       const canvas=document.createElement("canvas");canvas.width=width;canvas.height=height;
       const ctx=canvas.getContext("2d");if(!ctx)throw new Error("canvas");
       const rounded=(x:number,y:number,w:number,h:number,r:number,fill:string|CanvasGradient)=>{ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fillStyle=fill;ctx.fill()};
-      const crop=(image:HTMLImageElement,x:number,y:number,w:number,h:number)=>{const scale=Math.max(w/image.width,h/image.height),dw=image.width*scale,dh=image.height*scale;ctx.save();ctx.beginPath();ctx.roundRect(x,y,w,h,22);ctx.clip();ctx.drawImage(image,x+(w-dw)/2,y+(h-dh)/2,dw,dh);ctx.restore()};
-      const softCrop=(image:HTMLImageElement,x:number,y:number,w:number,h:number)=>{const layer=document.createElement("canvas");layer.width=w;layer.height=h;const layerCtx=layer.getContext("2d");if(!layerCtx)return;const scale=Math.max(w/image.width,h/image.height),dw=image.width*scale,dh=image.height*scale;layerCtx.drawImage(image,(w-dw)/2,(h-dh)/2,dw,dh);layerCtx.globalCompositeOperation="destination-in";const mask=layerCtx.createRadialGradient(w/2,h/2,Math.min(w,h)*.28,w/2,h/2,Math.max(w,h)*.64);mask.addColorStop(0,"rgba(0,0,0,1)");mask.addColorStop(.68,"rgba(0,0,0,.98)");mask.addColorStop(.9,"rgba(0,0,0,.48)");mask.addColorStop(1,"rgba(0,0,0,0)");layerCtx.fillStyle=mask;layerCtx.fillRect(0,0,w,h);ctx.drawImage(layer,x,y)};
       const brushCrop=(image:HTMLImageElement,x:number,y:number,w:number,h:number)=>{const pad=28,layer=document.createElement("canvas");layer.width=w+pad*2;layer.height=h+pad*2;const layerCtx=layer.getContext("2d");if(!layerCtx)return;const scale=Math.max(w/image.width,h/image.height),dw=image.width*scale,dh=image.height*scale;layerCtx.drawImage(image,pad+(w-dw)/2,pad+(h-dh)/2,dw,dh);layerCtx.globalCompositeOperation="destination-in";const edge=(base:number,step:number,seed:number)=>base+Math.sin(step*.31+seed)*7+Math.sin(step*.83+seed*2)*3;layerCtx.beginPath();layerCtx.moveTo(pad+42,pad+edge(5,0,1));for(let px=42;px<=w-38;px+=10)layerCtx.lineTo(pad+px,pad+edge(4,px,1));for(let py=34;py<=h-42;py+=10)layerCtx.lineTo(pad+w-edge(5,py,2),pad+py);for(let px=w-38;px>=42;px-=10)layerCtx.lineTo(pad+px,pad+h-edge(5,px,3));for(let py=h-42;py>=34;py-=10)layerCtx.lineTo(pad+edge(5,py,4),pad+py);layerCtx.closePath();layerCtx.fillStyle="#000";layerCtx.shadowColor="#000";layerCtx.shadowBlur=18;layerCtx.fill();layerCtx.globalCompositeOperation="destination-out";layerCtx.globalAlpha=.3;for(let i=0;i<85;i++){const side=i%4,position=(i*37%91)/91,size=1+(i%4);layerCtx.beginPath();if(side===0)layerCtx.arc(pad+35+position*(w-70),pad+5+Math.sin(i)*8,size,0,Math.PI*2);if(side===1)layerCtx.arc(pad+w-5+Math.sin(i)*8,pad+35+position*(h-70),size,0,Math.PI*2);if(side===2)layerCtx.arc(pad+35+position*(w-70),pad+h-5+Math.sin(i)*8,size,0,Math.PI*2);if(side===3)layerCtx.arc(pad+5+Math.sin(i)*8,pad+35+position*(h-70),size,0,Math.PI*2);layerCtx.fill()}layerCtx.globalAlpha=1;ctx.drawImage(layer,x-pad,y-pad)};
       const collagePhoto=(image:HTMLImageElement,x:number,y:number,w:number,h:number,rotation:number)=>{ctx.save();ctx.translate(x+w/2,y+h/2);ctx.rotate(rotation);ctx.shadowColor="rgba(31,55,34,.28)";ctx.shadowBlur=22;ctx.shadowOffsetX=0;ctx.shadowOffsetY=12;rounded(-w/2-12,-h/2-12,w+24,h+24,16,"#fffdf6");ctx.shadowColor="transparent";brushCrop(image,-w/2,-h/2,w,h);ctx.restore()};
       ctx.fillStyle="#f5f1e7";ctx.fillRect(0,0,width,height);
@@ -3457,13 +3881,13 @@ function Profile({role,language,canManageClub,onSwitchView,notify,onChangePasswo
   const isCurrentUserManager=currentUserName===manager;
   const requestGuideDelete=()=>{if(!selectedGuide)return;if(!isCurrentUserManager){notify("Kişi silme işlemini yalnızca kulüp yöneticisi yapabilir");return}if(selectedGuide.name===manager||selectedGuide.name===managerAssistant){notify("Bu kişiyi silmeden önce yönetici görevini başka bir rehbere devredin");return}setDeleteGuideConfirm(true)};
   const deleteGuide=async()=>{if(!selectedGuide)return;const deletedName=selectedGuide.name;try{const response=await apiFetch("/api/club-data",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"guide.delete",phone:selectedGuide.phone})});const result=await response.json() as {error?:string};if(!response.ok)throw new Error(result.error||"Kullanıcı sunucudan silinemedi");const next=guides.filter(guide=>!(guide.name===selectedGuide.name&&guide.phone===selectedGuide.phone));setGuides(next);appStorage.setItem("patikayolcusu-guides",JSON.stringify(next));setDeleteGuideConfirm(false);setSelectedGuide(null);notify(`${deletedName} kullanıcı listesinden silindi`)}catch(error){notify(error instanceof Error?error.message:"Kullanıcı silinemedi · Bağlantıyı kontrol edin")}};
-  const submitReview=()=>{const key=`patikayolcusu-reviewed:${reviewEvent}`;if(appStorage.getItem(key)){notify("Bu yürüyüşü daha önce değerlendirdiniz");setReviewEvent("");return}const review:ClubReview={id:Date.now(),event:reviewEvent,...reviewForm,comment:reviewForm.comment.trim(),createdAt:new Intl.DateTimeFormat("tr-TR",{dateStyle:"long"}).format(new Date())};const saved=JSON.parse(appStorage.getItem("patikayolcusu-club-reviews")||"[]");appStorage.setItem("patikayolcusu-club-reviews",JSON.stringify([review,...saved]));appStorage.setItem(key,"1");window.dispatchEvent(new Event("patikayolcusu-reviews-updated"));setReviews(current=>[review,...current]);setReviewedEvents(current=>[...current,reviewEvent]);setReviewEvent("");setReviewForm({organization:5,guidance:5,safety:5,routeMatch:5,satisfaction:5,comment:""});notify("Anonim değerlendirmeniz etkinlik arşivine kaydedildi")};
+  const submitReview=async()=>{const key=`patikayolcusu-reviewed:${reviewEvent}`;if(appStorage.getItem(key)){notify("Bu yürüyüşü daha önce değerlendirdiniz");setReviewEvent("");return}const event=reviewEvent.trim();if(!event)return;try{const response=await apiFetch("/api/club-data",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"review.create",event,...reviewForm})});const data=await response.json().catch(()=>({})) as {review?:ClubReview;error?:string};if(!response.ok||!data.review)throw new Error(data.error||"Değerlendirme kaydedilemedi. Lütfen tekrar deneyin.");const review=data.review;const saved=JSON.parse(appStorage.getItem("patikayolcusu-club-reviews")||"[]") as ClubReview[];appStorage.setItem("patikayolcusu-club-reviews",JSON.stringify([review,...saved.filter(item=>item.id!==review.id&&item.event!==review.event)]));appStorage.setItem(key,"1");window.dispatchEvent(new Event("patikayolcusu-reviews-updated"));setReviews(current=>[review,...current.filter(item=>item.id!==review.id&&item.event!==review.event)]);setReviewedEvents(current=>[...new Set([...current,event])]);setReviewEvent("");setReviewForm({organization:5,guidance:5,safety:5,routeMatch:5,satisfaction:5,comment:""});notify("Anonim değerlendirmeniz etkinlik arşivine kaydedildi")}catch(error){notify(error instanceof Error?error.message:"Değerlendirme kaydedilemedi. Lütfen tekrar deneyin.")}};
   const seededParticipantHistoryRoutes:SavedRoute[]=[];
   const participantHistoryRoutes=[...completedParticipantRoutes,...seededParticipantHistoryRoutes.filter(seed=>!completedParticipantRoutes.some(route=>route.id===seed.id))].sort((a,b)=>new Date(b.completedAt).getTime()-new Date(a.completedAt).getTime());
   const filteredParticipantRoutes=participantRoutes.filter(route=>route.name.toLocaleLowerCase(language==="en"?"en-US":"tr-TR").includes(participantRouteQuery.trim().toLocaleLowerCase(language==="en"?"en-US":"tr-TR")));
   const pendingHistoryRoutes=participantHistoryRoutes.filter(route=>!participantRoutes.some(item=>item.id===route.id&&(!item.routeKey||item.routeKey.startsWith("participant-route:")))&&(route.sharedReport||!dismissedHistoryRouteIds.includes(route.id)));
   const openParticipantReport=(route:SavedRoute)=>setSelectedWalkReport({...route,clubName:linkedClubName,sweepName:"",participantName:participantProfile.name,participantPhoto:participantProfile.photo});
-  const removeHistoryRoute=()=>{if(!historyDeleteRoute)return;const next=[...new Set([...dismissedHistoryRouteIds,historyDeleteRoute.id])];setDismissedHistoryRouteIds(next);appStorage.setItem("patikayolcusu-dismissed-history-routes",JSON.stringify(next));setHistoryDeleteRoute(null);notify(language==="en"?"Removed from hike history":"Yürüyüş geçmişinden kaldırıldı")};
+  const removeHistoryRoute=()=>{if(!historyDeleteRoute)return;const next=[...new Set([...dismissedHistoryRouteIds,historyDeleteRoute.id])];setDismissedHistoryRouteIds(next);void persistUserPreference("dismissedHistoryRoutes",next);setHistoryDeleteRoute(null);notify(language==="en"?"Removed from hike history":"Yürüyüş geçmişinden kaldırıldı")};
   const removeArchivedRoute=async()=>{if(!archiveDeleteRoute)return;const route=archiveDeleteRoute;const routeId=route.id;try{const params=route.routeKey?"routeKey="+encodeURIComponent(route.routeKey):"id="+routeId;const response=await apiFetch("/api/routes?"+params,{method:"DELETE"});if(!response.ok)throw new Error();const archived=JSON.parse(appStorage.getItem("patikayolcusu-participant-routes")||"[]") as SavedRoute[];const planned=JSON.parse(appStorage.getItem(personalRouteStorageKey)||"[]") as PersonalRoutePlan[];appStorage.setItem("patikayolcusu-participant-routes",JSON.stringify(archived.filter(item=>item.id!==routeId)));if(route.routeKey?.startsWith("walk-report:")){const reportId=Number(route.routeKey.slice("walk-report:".length));const reports=JSON.parse(appStorage.getItem("patikayolcusu-walk-reports")||"[]") as WalkReportData[];appStorage.setItem("patikayolcusu-walk-reports",JSON.stringify(reports.filter(item=>item.id!==reportId)));setCompletedParticipantRoutes(current=>current.filter(item=>item.id!==reportId));}appStorage.setItem(personalRouteStorageKey,JSON.stringify(planned.filter(item=>item.routeKey?item.routeKey!==route.routeKey:item.id!==routeId)));setParticipantRoutes(current=>current.filter(item=>item.routeKey?item.routeKey!==route.routeKey:item.id!==routeId));setSelectedParticipantRoute(current=>current?.routeKey===route.routeKey||current?.id===routeId?null:current);setArchiveDeleteRoute(null);window.dispatchEvent(new Event("connecttrail-personal-routes-updated"));notify(language==="en"?"Route deleted from archive":"Rota arşivden silindi")}catch{notify(language==="en"?"Route could not be deleted. Check your connection and try again.":"Rota silinemedi. İnternet bağlantısını kontrol edip yeniden deneyin.")}};
   const saveParticipantRouteGpx=async(route:SavedRoute)=>{const mapPoints=savedRouteMapPoints(route);if(mapPoints.length<2){notify("Bu rotanın kaydedilebilir harita koordinatları bulunmuyor");return}const escape=(value:string)=>value.replace(/[<>&"']/g,char=>({"<":"&lt;",">":"&gt;","&":"&amp;",'"':"&quot;","'":"&apos;"}[char]||char));const track=mapPoints.map((point,index)=>`<trkpt lat="${point.lat}" lon="${point.lon}">${typeof route.elevationProfile?.[index]==="number"?`<ele>${route.elevationProfile[index]}</ele>`:""}</trkpt>`).join("");const gpx=`<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="ConnectTrail" xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>${escape(route.name)}</name></metadata><trk><name>${escape(route.name)}</name><trkseg>${track}</trkseg></trk></gpx>`;const file=new File([gpx],`${route.name.trim().replace(/[\\/:*?"<>|]+/g,"-")||"ConnectTrail-rota"}.gpx`,{type:"application/gpx+xml"});if(navigator.share&&(!navigator.canShare||navigator.canShare({files:[file]}))){try{await navigator.share({title:route.name,text:`ConnectTrail · ${route.name}`,files:[file]});return}catch(error){if((error as Error).name==="AbortError")return}}const url=URL.createObjectURL(file);const link=document.createElement("a");link.href=url;link.download=file.name;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);notify("Rota GPX olarak kaydedildi")};
   const chooseParticipantPhoto=(file?:File)=>{if(!file)return;if(file.size>5*1024*1024){notify("Fotoğraf en fazla 5 MB olabilir");return}if(!file.type.startsWith("image/")){notify("Lütfen bir fotoğraf seçin");return}const reader=new FileReader();reader.onerror=()=>notify("Fotoğraf okunamadı, lütfen yeniden deneyin");reader.onload=()=>{const image=new Image();image.onerror=()=>notify("Fotoğraf açılamadı, başka bir fotoğraf deneyin");image.onload=()=>{const maxSide=720;const scale=Math.min(1,maxSide/Math.max(image.width,image.height));const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));canvas.getContext("2d")?.drawImage(image,0,0,canvas.width,canvas.height);setParticipantProfile(current=>({...current,photo:canvas.toDataURL("image/jpeg",.82)}));notify("Fotoğraf hazır · Kaydet düğmesine dokunun")};image.src=String(reader.result||"")};reader.readAsDataURL(file)};
@@ -3474,10 +3898,10 @@ function Profile({role,language,canManageClub,onSwitchView,notify,onChangePasswo
     {participantPanel==="details"&&<section className="participant-profile-panel participant-profile-details"><p className="eyebrow">HESAP BİLGİLERİ</p><h1>Profil bilgilerim</h1><div className="participant-photo-editor"><div className="profile-avatar participant-edit-avatar">{(participantProfile.photo.startsWith("data:")?participantProfile.photo:accountPhoto)?<img src={participantProfile.photo.startsWith("data:")?participantProfile.photo:accountPhoto} alt="Profil fotoğrafı önizlemesi"/>:participantProfile.name.split(" ").map(part=>part[0]).join("").slice(0,2)}</div><div><strong>Profil fotoğrafı</strong><small>JPG, PNG veya WebP · En fazla 5 MB</small><div className="participant-photo-actions"><label className="photo-upload"><input type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>chooseParticipantPhoto(e.target.files?.[0])}/>{participantProfile.photo?"Fotoğrafı değiştir":"Fotoğraf ekle"}</label>{participantProfile.photo&&<button type="button" className="remove-participant-photo" onClick={()=>setParticipantProfile(current=>({...current,photo:""}))}>Kaldır</button>}</div></div></div><form className="participant-form" onSubmit={saveParticipantProfile}><label>Ad Soyad<input value={participantProfile.name} onChange={e=>setParticipantProfile({...participantProfile,name:e.target.value})}/></label><div className="profile-phone-row"><label>Ülke<select value={participantProfile.countryCode} onChange={e=>setParticipantProfile({...participantProfile,countryCode:e.target.value,identity:""})}>{clubCountries.map(country=><option key={country.isoCode} value={country.isoCode}>{country.flag} {country.label} (+{String(country.phonecode).replace(/^\+/,"")})</option>)}</select></label><label>Telefon numarası<div className="international-phone-field"><span>{participantDialCode}</span><input value={participantProfile.phoneNational} onChange={e=>setParticipantProfile({...participantProfile,phoneNational:e.target.value.replace(/[^\d\s()-]/g,"")})} inputMode="tel" autoComplete="tel-national" placeholder="Telefon numarası"/></div></label></div><label>{participantIdentityLabel}<input value={participantProfile.identity} maxLength={participantIdentityMaxLength} onChange={e=>setParticipantProfile({...participantProfile,identity:participantProfile.countryCode==="TR"?e.target.value.replace(/\D/g,""):e.target.value.replace(/[^\p{L}\p{N}\s-]/gu,"")})} inputMode={participantProfile.countryCode==="TR"?"numeric":"text"}/></label><label>E-posta<input value={participantProfile.email} onChange={e=>setParticipantProfile({...participantProfile,email:e.target.value})} type="email"/></label><div className="club-sync-note"><b>✓ Kulüplerle otomatik güncelleme</b><span>Kaydettiğiniz profil bilgileri bağlı kulüplerde güncellenir ve kulüp yönetimine bildirim gönderilir.</span></div><button type="submit" className="primary">Kaydet</button></form></section>}
     {participantPanel==="history"&&<section className="participant-profile-panel participant-history-panel"><header className="history-nature-banner"><p className="eyebrow">TAMAMLANAN ETKİNLİKLER</p><h1>Yürüyüş geçmişim</h1><p className="panel-desc">{language==="en"?"Open a completed hike on the map or start walking it again.":"Tamamlanan yürüyüşün haritasını açabilir veya aynı rotada yeniden yürüyüş başlatabilirsiniz."}</p></header><div className="history-list visual-history-list">{pendingHistoryRoutes.length===0?<p className="history-complete">{language==="en"?"✓ No completed hikes remain in history.":"✓ Yürüyüş geçmişinde tamamlanmış kayıt kalmadı."}</p>:pendingHistoryRoutes.map(route=>{const mapPoints=savedRouteMapPoints(route);return <article className="history-route-card" key={route.id}><div className="history-route-map-preview">{mapPoints.length>1?<RealRouteMap points={mapPoints} interactive={false}/>:<span>⌁</span>}<i>{language==="en"?"HIKE":"YÜRÜYÜŞ"}</i></div><div className="history-route-copy"><strong>{route.name}</strong><small>{new Intl.DateTimeFormat(language==="en"?"en-US":"tr-TR",{dateStyle:"long"}).format(new Date(route.completedAt))}</small><table className="history-stats-table"><tbody><tr><td>{language==="en"?"Distance":"Mesafe"} · {route.distanceKm.toLocaleString(language==="en"?"en-US":"tr-TR")} km</td><td>{language==="en"?"Steps":"Adım"} · {routeSteps(route).toLocaleString(language==="en"?"en-US":"tr-TR")}</td></tr><tr><td>{language==="en"?"Moving":"Hareket"} · {formatDurationForLanguage(route.movingDurationSeconds||route.durationSeconds,language)}</td><td>{language==="en"?"Average":"Ort. hız"} · {(route.averageSpeedKmh||0).toLocaleString(language==="en"?"en-US":"tr-TR")} km/sa</td></tr><tr><td>{language==="en"?"Maximum":"En yüksek"} · {(route.maxSpeedKmh||0).toLocaleString(language==="en"?"en-US":"tr-TR")} km/sa</td><td>{language==="en"?"Elevation":"İrtifa"} · ↑ {Math.round(route.elevationGainM||0)} m</td></tr></tbody></table></div><div className="history-actions"><button className="walk-report-button" onClick={()=>openParticipantReport(route)}>▣ {language==="en"?"View report":"Raporu gör"}</button><button className="save-personal-route" onClick={()=>setSelectedParticipantRoute(route)}>⌖ {language==="en"?"Map":"Harita"}</button><button className="review-walk" disabled={reviewedEvents.includes(route.name)} onClick={()=>setReviewEvent(route.name)}>{reviewedEvents.includes(route.name)?(language==="en"?"✓ Reviewed":"✓ Değerlendirildi"):(language==="en"?"★ Review":"★ Değerlendir")}</button>{!route.sharedReport&&<button className="history-delete-button" onClick={()=>setHistoryDeleteRoute(route)}>× {language==="en"?"Delete":"Sil"}</button>}</div></article>})}</div>{selectedParticipantRoute&&<div className="modal-back"><section className="route-archive participant-route-detail"><SavedRouteDetails route={selectedParticipantRoute} participantReport onClose={()=>setSelectedParticipantRoute(null)} onStart={()=>{const route=selectedParticipantRoute;setSelectedParticipantRoute(null);onStartHistoryRoute(route)}} onSave={()=>void saveParticipantRouteGpx(selectedParticipantRoute)}/></section></div>}{selectedWalkReport&&<WalkReport report={selectedWalkReport} language={language} onClose={()=>setSelectedWalkReport(null)} notify={notify} participantHistory/>}</section>}
     {participantPanel==="routes"&&<section className="participant-profile-panel participant-saved-routes"><p className="eyebrow">{language==="en"?"SAVED ROUTES":"KAYITLI ROTALAR"}</p><h1>{language==="en"?"My routes":"Rotalarım"}</h1><p className="panel-desc">{language==="en"?"Your saved routes and completed walk reports are kept in your account and follow you across devices.":"Kayıtlı rotalarınız ve tamamlanan yürüyüş raporlarınız hesabınızda saklanır, cihaz değiştirince de erişilebilir."}</p><label className="participant-route-search"><span aria-hidden="true">⌕</span><input value={participantRouteQuery} onChange={event=>setParticipantRouteQuery(event.target.value)} placeholder={language==="en"?"Search by route name":"Rota adına göre ara"} aria-label={language==="en"?"Search routes by name":"Rotaları isimden ara"}/>{participantRouteQuery&&<button type="button" onClick={()=>setParticipantRouteQuery("")} aria-label={language==="en"?"Clear search":"Aramayı temizle"}>×</button>}</label>{participantRoutes.length===0?<p className="archive-empty">{language==="en"?"You have not saved any routes yet.":"Henüz kaydettiğiniz bir rota yok."}</p>:filteredParticipantRoutes.length===0?<p className="archive-empty">{language==="en"?"No routes match this name.":"Bu isimle eşleşen rota bulunamadı."}</p>:<div className="participant-saved-route-list">{filteredParticipantRoutes.map(route=><article key={route.routeKey||route.id}><span className="saved-route-symbol" role="img" aria-label={route.activity==="bike"?(language==="en"?"Cycling":"Bisiklet"):route.activity==="run"?(language==="en"?"Running":"Koşu"):(language==="en"?"Walking":"Yürüyüş")}>{routeActivityIcon[route.activity||"walk"]}</span><div className="participant-saved-route-copy"><strong>{route.name}</strong><small>{route.status==="draft"?(language==="en"?"Draft":"Taslak"):route.status==="completed"?(language==="en"?"Completed walk":"Tamamlanan yürüyüş"):(language==="en"?"Saved route":"Kayıtlı rota")} · {new Intl.DateTimeFormat(language==="en"?"en-US":"tr-TR",{dateStyle:"medium"}).format(new Date(route.completedAt))}</small><div className="participant-saved-route-stats"><span><small>{language==="en"?"Distance":"Mesafe"}</small><b>{route.distanceKm.toLocaleString(language==="en"?"en-US":"tr-TR")} km</b></span><span><small>{language==="en"?"Time":"Süre"}</small><b>{formatDurationForLanguage(route.durationSeconds,language)}</b></span><span><small>{language==="en"?"Steps":"Adım"}</small><b>{route.activity==="bike"?"—":routeSteps(route).toLocaleString(language==="en"?"en-US":"tr-TR")}</b></span><span><small>{language==="en"?"Average speed":"Ort. hız"}</small><b>{route.averageSpeedKmh.toLocaleString(language==="en"?"en-US":"tr-TR")} km/sa</b></span><span><small>{language==="en"?"Elevation":"İrtifa"}</small><b>{route.elevationProfile?.length?`↑ ${Math.round(route.elevationGainM)} m`:(language==="en"?"No data":"Veri yok")}</b></span><span><small>{language==="en"?"Difficulty":"Zorluk"}</small><b>{language==="en"?({Kolay:"Easy",Orta:"Moderate",Zor:"Hard"})[savedRouteDifficulty(route)]:savedRouteDifficulty(route)}</b></span><span><small>{language==="en"?"Direction":"Yön"}</small><b>{route.routeType==="Gidiş-dönüş"?(language==="en"?"Round trip":"Gidiş-dönüş"):(language==="en"?"One way":"Tek yön")}</b></span></div></div><div className="participant-saved-route-actions"><button type="button" onClick={()=>setSelectedParticipantRoute(route)}>{language==="en"?"Details":"Ayrıntılar"} ›</button>{!route.sharedReport&&route.canDelete!==false&&<button type="button" className="archive-delete-button" onClick={()=>setArchiveDeleteRoute(route)}>× {language==="en"?"Delete":"Sil"}</button>}</div></article>)}</div>}{selectedParticipantRoute&&<div className="modal-back"><section className="route-archive participant-route-detail"><SavedRouteDetails route={selectedParticipantRoute} participantReport onClose={()=>setSelectedParticipantRoute(null)} onSave={()=>void saveParticipantRouteGpx(selectedParticipantRoute)}/></section></div>}</section>}
-    {participantPanel==="notifications"&&<section className="participant-profile-panel participant-notification-settings"><p className="eyebrow">TERCİHLER</p><h1>Bildirim ayarları</h1><div className="toggle-list participant-toggle-list">{[["event","Etkinlik bildirimleri","Yeni yürüyüşler ve katılım durumu"],["club","Kulüp duyuruları","Kulübün gönderdiği toplu mesajlar"],["safety","Güvenlik uyarıları","SOS ve canlı yürüyüş bildirimleri"]].map(([key,title,desc])=><label key={key}><NotificationSettingIcon kind={key as "event"|"club"|"safety"}/><span className="notification-setting-copy"><strong>{title}</strong><small>{desc}</small></span><input type="checkbox" checked={participantAlerts[key as keyof typeof participantAlerts]} onChange={e=>{const next={...participantAlerts,[key]:e.target.checked};setParticipantAlerts(next);appStorage.setItem("patikayolcusu-participant-alerts",JSON.stringify(next));notify("Bildirim tercihi kaydedildi")}}/></label>)}</div></section>}
+    {participantPanel==="notifications"&&<section className="participant-profile-panel participant-notification-settings"><p className="eyebrow">TERCİHLER</p><h1>Bildirim ayarları</h1><div className="toggle-list participant-toggle-list">{[["event","Etkinlik bildirimleri","Yeni yürüyüşler ve katılım durumu"],["club","Kulüp duyuruları","Kulübün gönderdiği toplu mesajlar"],["safety","Güvenlik uyarıları","SOS ve canlı yürüyüş bildirimleri"]].map(([key,title,desc])=><label key={key}><NotificationSettingIcon kind={key as "event"|"club"|"safety"}/><span className="notification-setting-copy"><strong>{title}</strong><small>{desc}</small></span><input type="checkbox" checked={participantAlerts[key as keyof typeof participantAlerts]} onChange={e=>{const next={...participantAlerts,[key]:e.target.checked};setParticipantAlerts(next);void persistUserPreference("participantAlerts",next).then(ok=>notify(ok?"Bildirim tercihi kaydedildi":"Bildirim tercihi bu cihazda kaydedildi · Sunucuya eşitlenemedi"))}}/></label>)}</div></section>}
     {!participantPanel&&!canManageClub&&<><ClubChooser/><ClubAccessPanel/></>}
     {participantPanel==="privacy"&&<section className="participant-profile-panel participant-password-settings"><p className="eyebrow">HESAP GÜVENLİĞİ</p><h1>Şifre değiştir</h1><form className="password-form" onSubmit={changeParticipantPassword}><label>Yeni şifre<input type="password" autoComplete="new-password" value={passwords.next} onChange={e=>setPasswords({...passwords,next:e.target.value})} placeholder="En az 8 karakter"/></label><label>Yeni şifre tekrar<input type="password" autoComplete="new-password" value={passwords.repeat} onChange={e=>setPasswords({...passwords,repeat:e.target.value})}/></label>{participantPasswordError&&<p className="auth-error" role="alert">{participantPasswordError}</p>}<button type="submit" className="primary" disabled={participantPasswordBusy}>{participantPasswordBusy?"Güncelleniyor…":"Şifreyi güncelle"}</button></form></section>}
-    {participantPanel==="legal"&&<LegalPrivacyPanel panel={legalPanel} setPanel={setLegalPanel} consents={consents} setConsents={next=>{setConsents(next);appStorage.setItem("patikayolcusu-consents",JSON.stringify(next));notify("İzin tercihiniz kaydedildi")}} deleteConfirm={deleteAccountConfirm} setDeleteConfirm={setDeleteAccountConfirm} notify={notify}/>} 
+    {participantPanel==="legal"&&<LegalPrivacyPanel panel={legalPanel} setPanel={setLegalPanel} consents={consents} setConsents={next=>{setConsents(next);void persistUserPreference("consents",next).then(ok=>notify(ok?"İzin tercihiniz kaydedildi":"İzin tercihiniz bu cihazda kaydedildi · Sunucuya eşitlenemedi"))}} deleteConfirm={deleteAccountConfirm} setDeleteConfirm={setDeleteAccountConfirm} notify={notify}/>} 
     {historyDeleteRoute&&<Modal danger title={language==="en"?"Remove from hike history?":"Yürüyüş geçmişinden kaldırılsın mı?"} text={language==="en"?`“${historyDeleteRoute.name}” will be removed from the completed hikes list and will not be saved to your personal route archive.`:`“${historyDeleteRoute.name}” üstteki tamamlanan yürüyüşler listesinden kaldırılacak. Kişisel rota arşivinize kaydedilmeyecek.`} confirm={language==="en"?"Yes, remove from history":"Evet, geçmişten kaldır"} cancelLabel={language==="en"?"Cancel":"Vazgeç"} onCancel={()=>setHistoryDeleteRoute(null)} onConfirm={removeHistoryRoute}/>}
     {archiveDeleteRoute&&<Modal danger title={language==="en"?"Delete saved route?":"Kayıtlı rota silinsin mi?"} text={language==="en"?`“${archiveDeleteRoute.name}” will be deleted from your route archive and route planner. This cannot be undone.`:`“${archiveDeleteRoute.name}” rota arşivinizden ve rota oluşturma kayıtlarınızdan silinecek. Bu işlem geri alınamaz.`} confirm={language==="en"?"Yes, delete route":"Evet, rotayı sil"} cancelLabel={language==="en"?"Cancel":"Vazgeç"} onCancel={()=>setArchiveDeleteRoute(null)} onConfirm={removeArchivedRoute}/>} 
     {reviewEvent&&<ReviewModal event={reviewEvent} value={reviewForm} onChange={setReviewForm} onCancel={()=>setReviewEvent("")} onSubmit={submitReview}/>} 

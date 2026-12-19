@@ -1,5 +1,5 @@
 "use client";
-import {appStorage,apiFetch,currentProfileName} from './clean-storage';
+import {appStorage} from './clean-storage';
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { Geolocation } from "@capacitor/geolocation";
 import { LocalNotifications } from "@capacitor/local-notifications";

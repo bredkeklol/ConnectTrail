@@ -54,6 +54,8 @@ declare module "cloudflare:workers" {
     NETGSM_REFRESH_TOKEN?: string;
     NETGSM_SENDER?: string;
     NETGSM_X_CLIENT?: string;
+    SUPABASE_SERVICE_ROLE_KEY?: string;
+    SUPABASE_SECRET_KEY?: string;
     [key: string]: unknown;
   };
 }

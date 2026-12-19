@@ -1,4 +1,4 @@
-import {getIdentity,IdentityError} from '../../../server-identity';
+import {getIdentity} from '../../../server-identity';
 import {ClubAccessError,clubAccessFailure} from '../../../club-access-server';
 
 type PhotoRuntime={DB?:D1Database;BUCKET?:R2Bucket};

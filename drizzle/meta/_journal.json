@@ -113,6 +113,34 @@
       "when": 1797423495634,
       "tag": "0015_modern_inhumans",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1797423496634,
+      "tag": "0016_phone_login_codes",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1797423497634,
+      "tag": "0017_phone_signup_codes",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797423498634,
+      "tag": "0018_central_user_data",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1797423499634,
+      "tag": "0019_route_photos",
+      "breakpoints": true
     }
   ]
 }

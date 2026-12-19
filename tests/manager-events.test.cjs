@@ -19,6 +19,7 @@ function loadEventsRoute(role='owner'){
     vm.runInNewContext(compiled,{module,exports:module.exports,require(name){
       if(name.endsWith('server-identity'))return{getIdentity:async()=>({id:'manager-1',email:'manager@example.com'}),identityFailure:error=>Response.json({error:error.message},{status:error.status||503}),IdentityError:class IdentityError extends Error{}};
       if(name.endsWith('club-access-server'))return{getClubAccess:async request=>{assert.equal(request.headers.get('x-connecttrail-club-id'),'club-a');return{role,clubId:'club-a',db}},clubAccessFailure:error=>Response.json({error:error.message},{status:error.status||503}),ClubAccessError:class ClubAccessError extends Error{constructor(message,status){super(message);this.status=status}}};
+      if(name.endsWith('event-access'))return load('app/event-access.ts');
       if(name.endsWith('past-event-archive'))return{archivePastEvent:event=>event,istanbulToday:()=> '2026-11-11'};
       if(name==='cloudflare:workers')return{env:{DB:db}};
       throw new Error(`Unexpected import ${name}`);

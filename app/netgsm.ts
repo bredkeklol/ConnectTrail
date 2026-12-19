@@ -1,5 +1,6 @@
 const NETGSM_TOKEN_URL = "https://ext-api.netgsm.com.tr/auth/v3/token/refresh";
 const NETGSM_OTP_URL = "https://ext-api.netgsm.com.tr/sms/v3/send/otp";
+const NETGSM_SENDERS_URL = "https://ext-api.netgsm.com.tr/sms/v3/senders";
 
 type NetgsmEnv = {
   DB?: D1Database;
@@ -62,13 +63,37 @@ export async function getNetgsmAccessToken(db: D1Database, forceRefresh = false)
   return payload.access_token;
 }
 
+async function discoverNetgsmSender(token: string, env: NetgsmEnv): Promise<string> {
+  const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+  if (env.NETGSM_X_CLIENT?.trim()) headers["x-client"] = env.NETGSM_X_CLIENT.trim();
+  const response = await fetch(NETGSM_SENDERS_URL, { headers, signal: AbortSignal.timeout(12000) });
+  if (response.status === 401) throw new NetgsmSendError(userMessageForNetgsmError(401, "", ""), 502);
+  if (!response.ok) throw new NetgsmSendError(userMessageForNetgsmError(response.status, "", ""), response.status === 429 ? 429 : 502);
+  const payload = await response.json().catch(() => ({})) as { senders?: Array<{ name?: unknown; usable?: unknown }> };
+  const senders = Array.isArray(payload.senders) ? payload.senders : [];
+  const usable = senders.find(item => item && item.usable === true && typeof item.name === "string" && item.name.trim());
+  if (usable && typeof usable.name === "string") return usable.name.trim();
+  if (senders.length === 0) throw new NetgsmConfigError("Netgsm hesabında kayıtlı gönderici başlığı yok. Netgsm panelinden başlık ekleyin veya NETGSM_SENDER tanımlayın.");
+  throw new NetgsmConfigError("Netgsm hesabındaki gönderici başlıkları kullanılamıyor. Başlık ayarlarını kontrol edin veya NETGSM_SENDER tanımlayın.");
+}
+
 export async function sendNetgsmOtp(db: D1Database, recipient: string, text: string): Promise<{ jobId: string }> {
   const env = await runtime();
-  const sender = env.NETGSM_SENDER?.trim();
-  if (!sender) throw new NetgsmConfigError("Netgsm gönderici başlığı yapılandırılmamış (NETGSM_SENDER).");
+  let sender = env.NETGSM_SENDER?.trim() || "";
   let lastError: NetgsmSendError | null = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const token = await getNetgsmAccessToken(db, attempt > 0);
+    if (!sender) {
+      try {
+        sender = await discoverNetgsmSender(token, env);
+      } catch (error) {
+        if (error instanceof NetgsmSendError && attempt === 0) {
+          lastError = error;
+          continue;
+        }
+        throw error;
+      }
+    }
     const headers: Record<string, string> = {
       authorization: `Bearer ${token}`,
       "content-type": "application/json",

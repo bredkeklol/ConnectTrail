@@ -1,5 +1,6 @@
 import {getIdentity,identityFailure,IdentityError} from "../../server-identity";
 import {getClubAccess,clubAccessFailure,ClubAccessError,getClubDirectory} from "../../club-access-server";
+import {canAccessEvent} from "../../event-access";
 const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 async function getBucket() {
@@ -32,12 +33,10 @@ export async function GET(request: Request) {
   const key = new URL(request.url).searchParams.get("key") || "";
   const legacy=/^clean-v433\/([^/]+)\/(\d+)\//.exec(key);if(legacy){if(legacy[1]!==user.id)return new Response('Bulunamadı',{status:404});const bucket=await getBucket();const object=await bucket.get(key);if(!object)return new Response('Bulunamadı',{status:404});const headers=new Headers();object.writeHttpMetadata(headers);headers.set('cache-control','private, no-store');return new Response(object.body,{headers})}
   const match=/^clean-v539\/([^/]+)\/([^/]+)\/(\d+)\//.exec(key);if(!match)return new Response("Bulunamadı", { status: 404 });
-  const [,clubId,ownerId,eventId]=match;const {env}=await import('cloudflare:workers');if(!env.DB)return new Response("Bulunamadı",{status:404});
+  const [,clubId,,eventId]=match;const {env}=await import('cloudflare:workers');if(!env.DB)return new Response("Bulunamadı",{status:404});
   const event=await env.DB.prepare('SELECT payload_json FROM shared_events WHERE id=? AND club_id=?').bind(Number(eventId),clubId).first() as {payload_json:string}|null;
-  let published=false;if(event)try{const data=JSON.parse(event.payload_json) as {published?:boolean};published=data.published===true}catch{}
-  let canRead=ownerId===user.id||published;
-  if(!canRead){const directory=await getClubDirectory(request);canRead=directory.memberships.some(club=>club.id===clubId)}
-  if(!canRead)return new Response("Bulunamadı", { status: 404 });
+  if(!event)return new Response("Bulunamadı", { status: 404 });
+  if(!(await canAccessEvent(env.DB,Number(eventId),user)))return new Response("Bulunamadı", { status: 404 });
   const bucket = await getBucket();
   const object = await bucket.get(key);
   if (!object) return new Response("Bulunamadı", { status: 404 });
@@ -54,7 +53,7 @@ export async function DELETE(request: Request) {
   const { key } = await request.json() as { key?: string };
   const legacy=key&&/^clean-v433\/([^/]+)\/(\d+)\//.exec(key);if(legacy){if(legacy[1]!==user.id)return Response.json({error:'Geçersiz anahtar'},{status:400});const bucket=await getBucket();await bucket.delete(key);return Response.json({ok:true})}
   const match=key&&/^clean-v539\/([^/]+)\/([^/]+)\/(\d+)\//.exec(key);if(!match)return Response.json({ error: "Geçersiz anahtar" }, { status: 400 });
-  const [,clubId,ownerId,eventId]=match;if(ownerId!==user.id){const directory=await getClubDirectory(request);const member=directory.memberships.find(club=>club.id===clubId);if(member?.role!=='owner'&&member?.role!=='assistant')throw new IdentityError('Bu fotoğrafı silme yetkiniz yok.',403)}
+  const [,clubId,ownerId]=match;if(ownerId!==user.id){const directory=await getClubDirectory(request);const member=directory.memberships.find(club=>club.id===clubId);if(member?.role!=='owner'&&member?.role!=='assistant')throw new IdentityError('Bu fotoğrafı silme yetkiniz yok.',403)}
   const bucket = await getBucket();
   await bucket.delete(key);
   return Response.json({ ok: true });

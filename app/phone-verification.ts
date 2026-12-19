@@ -21,6 +21,18 @@ export function normalizeTurkishMobile(value: string): string | null {
   return /^5\d{9}$/.test(national) ? `+90${national}` : null;
 }
 
+export function normalizeInternationalMobile(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("+")) return normalizeTurkishMobile(trimmed);
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 8 || digits.length > 15) return null;
+  if (digits.startsWith("90")) {
+    const national = digits.slice(2);
+    return national.length === 10 && /^5\d{9}$/.test(national) ? `+90${national}` : null;
+  }
+  return `+${digits}`;
+}
+
 export function generateOtpCode(): string {
   const value = crypto.getRandomValues(new Uint32Array(1))[0] % 900_000;
   return String(100_000 + value);

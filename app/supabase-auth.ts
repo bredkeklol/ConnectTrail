@@ -7,7 +7,7 @@ export type SupabaseSession = {
   user?: { id?: string; email?: string; user_metadata?: { full_name?: string; account_type?: "participant"|"club"; club_name?: string } };
 };
 export type ConnectTrailAccountType = "participant" | "club";
-export type ConnectTrailSignup = {fullName:string;email:string;password:string;accountType:ConnectTrailAccountType;clubName?:string};
+export type ConnectTrailSignup = {fullName:string;email:string;password:string;phone?:string;accountType:ConnectTrailAccountType;clubName?:string};
 
 export const SUPABASE_URL = "https://xkddoyjoumfocphuoiqx.supabase.co";
 export const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_agpMHutJNkkaoqLHerKUVQ_EbTriAXq";
@@ -29,24 +29,34 @@ export function mergeRefreshedSession(previous:SupabaseSession,refreshed:Supabas
   return normalizeSupabaseSession({...previous,...refreshed,expires_at:refreshed.expires_at,user:refreshed.user||previous.user});
 }
 
+function authErrorWithStatus(message:string,status:number):Error{
+  const error=new Error(message) as Error&{status?:number};
+  error.status=status;
+  return error;
+}
+
+export function isInvalidSessionError(error:unknown):boolean{
+  const status=(error as {status?:unknown}|null)?.status;
+  return status===400||status===401||status===403;
+}
+
 export function supabaseAuthError(payload:Record<string,unknown>,status:number,operation:"login"|"signup"|"reset"|"password-update"|"session"="login"):Error{
   const raw=String(payload?.msg||payload?.message||payload?.error_description||payload?.error||"").toLowerCase();
-  if(raw.includes("invalid login credentials"))return new Error("E-posta veya şifre hatalı.");
-  if(raw.includes("email not confirmed"))return new Error("E-posta adresiniz henüz doğrulanmamış.");
-  if(raw.includes("error sending confirmation email")||raw.includes("error sending recovery email")||raw.includes("error sending magic link")){
-    return new Error("Doğrulama e-postası gönderilemedi. Supabase projesinin e-posta (SMTP) ayarları yapılandırılmamış veya gönderim sınırına ulaşıldı. Supabase Dashboard → Authentication → SMTP/Emails ayarlarını kontrol edin; birkaç dakika sonra tekrar deneyin.");
-  }
-  if(raw.includes("user already registered")||raw.includes("already been registered")){
-    return new Error("Bu e-posta adresiyle zaten bir hesap var. Giriş yapmayı veya şifrenizi sıfırlamayı deneyin.");
-  }
-  if(status===429||raw.includes("rate limit")){
-    if(operation==="signup")return new Error("Doğrulama e-postası şu anda Supabase'in saatlik gönderim sınırına takıldı. Lütfen bir saat içinde tekrar denemeyin. Bu sınırın kalıcı çözümü, ConnectTrail için özel SMTP e-posta gönderiminin etkinleştirilmesidir.");
-    if(operation==="password-update")return new Error("Şifre değişikliği şu anda tamamlanamadı. Lütfen bir dakika sonra yeniden deneyin.");
-    if(operation==="reset")return new Error("Şifre yenileme e-postası kısa süre önce istendi. Lütfen bir dakika sonra yeniden deneyin.");
-    if(operation==="session")return new Error("Oturum şu anda yenilenemedi. Lütfen kısa süre sonra yeniden deneyin.");
-    return new Error("Giriş servisi kısa süreliğine meşgul. Lütfen bir dakika sonra yeniden deneyin.");
-  }
-  return new Error(String(payload?.msg||payload?.message||payload?.error_description||"Giriş yapılamadı. Lütfen yeniden deneyin."));
+  let message="";
+  if(raw.includes("invalid login credentials"))message="E-posta veya şifre hatalı.";
+  else if(raw.includes("email not confirmed"))message="E-posta adresiniz henüz doğrulanmamış.";
+  else if(raw.includes("error sending confirmation email")||raw.includes("error sending recovery email")||raw.includes("error sending magic link")){
+    message="Doğrulama e-postası gönderilemedi. Supabase projesinin e-posta (SMTP) ayarları yapılandırılmamış veya gönderim sınırına ulaşıldı. Supabase Dashboard → Authentication → SMTP/Emails ayarlarını kontrol edin; birkaç dakika sonra tekrar deneyin.";
+  }else if(raw.includes("user already registered")||raw.includes("already been registered")){
+    message="Bu e-posta adresiyle zaten bir hesap var. Giriş yapmayı veya şifrenizi sıfırlamayı deneyin.";
+  }else if(status===429||raw.includes("rate limit")){
+    if(operation==="signup")message="Doğrulama e-postası şu anda Supabase'in saatlik gönderim sınırına takıldı. Lütfen bir saat içinde tekrar denemeyin. Bu sınırın kalıcı çözümü, ConnectTrail için özel SMTP e-posta gönderiminin etkinleştirilmesidir.";
+    else if(operation==="password-update")message="Şifre değişikliği şu anda tamamlanamadı. Lütfen bir dakika sonra yeniden deneyin.";
+    else if(operation==="reset")message="Şifre yenileme e-postası kısa süre önce istendi. Lütfen bir dakika sonra yeniden deneyin.";
+    else if(operation==="session")message="Oturum şu anda yenilenemedi. Lütfen kısa süre sonra yeniden deneyin.";
+    else message="Giriş servisi kısa süreliğine meşgul. Lütfen bir dakika sonra yeniden deneyin.";
+  }else message=String(payload?.msg||payload?.message||payload?.error_description||"Giriş yapılamadı. Lütfen yeniden deneyin.");
+  return authErrorWithStatus(message,status);
 }
 
 export async function supabaseSignInWithPassword(email:string,password:string,request:typeof fetch=fetch):Promise<SupabaseSession>{
@@ -79,6 +89,7 @@ export async function supabaseSignUp(input:ConnectTrailSignup,redirectTo:string,
         data:{
           full_name:input.fullName.trim(),
           account_type:input.accountType,
+          ...(input.phone?.trim()?{phone:input.phone.trim()}:{}),
           ...(input.accountType==="club"?{club_name:input.clubName?.trim()||""}:{}),
         },
       }),
@@ -96,7 +107,7 @@ export async function supabaseSignUp(input:ConnectTrailSignup,redirectTo:string,
 export async function supabaseLoadApprovalStatus(session:SupabaseSession,request:typeof fetch=fetch):Promise<AccountApprovalStatus>{
   const userId=session.user?.id;
   if(!userId)throw new Error("Hesap bilgisi alınamadı.");
-  const response=await request(`${SUPABASE_URL}/rest/v1/account_approvals?select=status&user_id=eq.${encodeURIComponent(userId)}&limit=1`,{
+  const response=await requestWithTimeout(request,`${SUPABASE_URL}/rest/v1/account_approvals?select=status&user_id=eq.${encodeURIComponent(userId)}&limit=1`,{
     method:"GET",
     headers:{apikey:SUPABASE_PUBLISHABLE_KEY,authorization:`Bearer ${session.access_token}`},
   });
@@ -117,7 +128,7 @@ export async function supabaseLoadUser(session:SupabaseSession,request:typeof fe
 }
 
 async function supabaseData(session:SupabaseSession,path:string,init:RequestInit,request:typeof fetch){
-  const response=await request(`${SUPABASE_URL}/rest/v1/${path}`,{...init,headers:{apikey:SUPABASE_PUBLISHABLE_KEY,authorization:`Bearer ${session.access_token}`,"content-type":"application/json",prefer:"return=representation",...(init.headers||{})}});
+  const response=await requestWithTimeout(request,`${SUPABASE_URL}/rest/v1/${path}`,{...init,headers:{apikey:SUPABASE_PUBLISHABLE_KEY,authorization:`Bearer ${session.access_token}`,"content-type":"application/json",prefer:"return=representation",...(init.headers||{})}});
   const payload=await response.json().catch(()=>({}));
   if(!response.ok){
     const message=payload&&typeof payload==="object"&&"message" in payload&&typeof payload.message==="string"

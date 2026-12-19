@@ -2320,6 +2320,12 @@ html,body{width:100%;max-width:100%;overflow-x:clip}
 .legal-nature-panel .legal-version{position:relative;display:block;margin-top:16px;color:#61766b!important;font-size:10px;line-height:1.4}
 @media(max-width:720px){.participant-profile-page:has(.legal-nature-panel){min-height:calc(100dvh - 110px);padding:8px 14px 34px!important;background-size:auto 360px!important}.participant-profile-page:has(.legal-nature-panel)>.detail-back{min-height:38px;margin-bottom:10px;font-size:14px}.legal-nature-panel{padding:22px 18px!important;border-radius:24px!important}.legal-nature-panel h1{margin-bottom:17px!important;font-size:29px!important}.legal-nature-panel .legal-lead{margin-bottom:16px;font-size:12px}.legal-settings-list{border-radius:17px}.legal-settings-list button{grid-template-columns:44px minmax(0,1fr) 17px;gap:11px;min-height:70px;padding:10px 11px!important}.legal-item-icon{width:40px;height:40px;border-radius:13px}.legal-item-icon svg{width:22px;height:22px}.legal-settings-list button strong{font-size:13px}.legal-settings-list button small{margin-top:3px;font-size:10px}.legal-settings-list button>b{font-size:21px}.legal-nature-panel .legal-version{margin-top:13px;font-size:9px}}
 
+/* Koyu zeminde yasal belge metinleri: Kullanım Koşulları, Gizlilik Politikası, KVKK */
+.participant-profile-panel.legal-document{color:#e6f4ec!important}
+.participant-profile-panel.legal-document h1{color:#78e1ab!important}
+.participant-profile-panel.legal-document h3{color:#9beac5!important}
+.participant-profile-panel.legal-document p{color:#d9ebe1!important}
+.participant-profile-panel.legal-document p strong,.participant-profile-panel.legal-document p b{color:#effaf4!important}
 /* Katılımcı şifre güncelleme: Yasal ve Gizlilik ekranıyla uyumlu doğa teması */
 .app-shell:has(.participant-password-settings){background:linear-gradient(rgba(247,245,233,.56),rgba(247,245,233,.64)),url('/brand/connecttrail-soft-forest-background.png') center/cover fixed!important}
 .app-shell:has(.participant-password-settings) .content,.app-shell:has(.participant-password-settings) .topbar{background:transparent!important}
@@ -2567,3 +2573,35 @@ html body .page.participant-profile-details-page .participant-profile-details .c
 html body .page.participant-profile-details-page .participant-profile-details .club-sync-note span{color:#527464!important;font-size:10px!important;line-height:1.5!important}
 html body .page.participant-profile-details-page .participant-profile-details .participant-form>.primary{width:100%!important;min-height:52px!important;margin-top:0!important;border:0!important;border-radius:14px!important;background:#5bcf95!important;color:#fff!important;font-size:15px!important;font-weight:900!important;box-shadow:0 8px 18px rgba(39,137,88,.15)!important}
 @media(max-width:390px){html body .page.participant-profile-details-page{padding:12px 10px 26px!important}html body .page.participant-profile-details-page .participant-profile-panel.participant-profile-details{padding:17px!important;border-radius:23px!important}html body .page.participant-profile-details-page .participant-profile-details>h1{font-size:26px!important}html body .page.participant-profile-details-page .participant-profile-details .participant-photo-editor{grid-template-columns:64px minmax(0,1fr)!important;gap:10px!important;padding:11px!important}html body .page.participant-profile-details-page .participant-profile-details .participant-edit-avatar{width:62px!important;height:62px!important}html body .page.participant-profile-details-page .participant-profile-details .participant-form .profile-phone-row{grid-template-columns:minmax(0,.72fr) minmax(0,1.28fr)!important;gap:7px!important}html body .page.participant-profile-details-page .participant-profile-details .participant-form .profile-phone-row select{padding-inline:8px!important;font-size:12px!important}}
+/* Keep circular club logos clipped to a square avatar box instead of overflowing the grid track. */
+.club-home-page .club-panel-logo,
+.club-profile-page .club-profile-main-logo{position:relative!important}
+.club-home-page .club-panel-logo img,
+.club-profile-page .club-profile-main-logo img{
+  position:absolute!important;
+  inset:0!important;
+  width:100%!important;
+  height:100%!important;
+  object-fit:cover!important;
+  object-position:top center!important;
+  border-radius:50%!important;
+}
+/* Keep white data-action cards readable on dark legal panels. */
+.data-actions>button{background:#fff!important;color:#173c2c!important;border-color:#dfe5df!important}
+.data-actions>button strong{color:#173c2c!important}
+.data-actions>button small{color:#4f6658!important}
+.data-actions>button.delete-data{background:#fff7f5!important;color:#9c443b!important;border-color:#dab1aa!important}
+.data-actions>button.delete-data strong{color:#9c443b!important}
+.data-actions>button.delete-data small{color:#7d5a54!important}
+/* Country-code selector in login/signup phone fields. */
+.auth-phone-field{display:grid;gap:7px;color:#244c3f;font-size:13px;font-weight:800}
+.auth-phone-row{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:8px}
+.auth-phone-row select{width:100%;min-width:0;min-height:50px;padding:12px 10px;border:1px solid rgba(255,255,255,.16)!important;border-radius:13px;background:#1b4538!important;color:#fff!important;font:inherit;font-weight:700;outline:none;text-overflow:ellipsis}
+.auth-phone-row select:focus{border-color:#66d39c!important;box-shadow:0 0 0 3px rgba(102,211,156,.14)}
+.auth-phone-row select option{background:#123b2f;color:#f3faf6}
+.auth-phone-row input{min-width:0}
+@media(max-width:420px){.auth-phone-row{grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr)}.auth-phone-row select{font-size:12px;padding-inline:8px}}
+/* Keep evaluation score rows identical in height so bar gaps stay even; white scores on dark performance panel. */
+.archive-review-scores>div{min-height:32px;line-height:1.25}
+.archive-review-scores>div>span{display:flex;align-items:center;min-height:32px}
+.profile-panel .archive-review-scores strong{color:#fff!important}
