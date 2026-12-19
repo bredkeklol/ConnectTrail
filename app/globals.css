@@ -1369,7 +1369,7 @@ body:has(.route-plan-fullscreen) .language-control{right:10px!important;left:aut
 .personal-route-report-actions button{color:#fff!important;background:rgba(13,44,35,.88)!important;border-color:#ffffffaa!important;font-size:15px!important}
 .personal-route-report-actions button.primary{background:rgba(32,67,49,.95)!important}
 /* Rota raporu: aktivite/cinsiyet silueti sol üstte; sağ üstte profil fotoğrafı */
-.personal-route-report-activity-figure{width:188px;height:188px;margin-top:10px;color:rgba(255,255,255,.72);filter:drop-shadow(0 5px 12px rgba(0,0,0,.45))}
+.personal-route-report-activity-figure{width:188px;height:188px;margin-top:10px;margin-left:-4px;color:#fff;opacity:.72;filter:drop-shadow(0 5px 12px rgba(0,0,0,.45))}
 .personal-route-report-activity-figure svg{display:block;width:100%;height:100%}
 .personal-route-report-corner-avatar{position:relative;z-index:2;flex:0 0 auto;width:64px;height:64px;margin-top:2px;border-radius:50%;border:3px solid #fff;background:#0b7653;box-shadow:0 5px 16px rgba(0,0,0,.32);display:grid;place-items:center;color:#fff;font-size:20px;font-weight:800}
 .personal-route-report-corner-avatar img{display:block;width:100%;height:100%;border-radius:50%;object-fit:cover}
