@@ -19,6 +19,7 @@ function setup(){
   const env={DB:db,BUCKET:bucket};
   const identities={
     'Bearer guide-token':{id:'guide-id',email:'guide@example.com',phone:'',authorization:'Bearer guide-token'},
+    'Bearer sweep-token':{id:'sweep-id',email:'sweep@example.com',phone:'',authorization:'Bearer sweep-token'},
     'Bearer participant-token':{id:'participant-id',email:'participant@example.com',phone:'',authorization:'Bearer participant-token'},
     'Bearer owner-token':{id:'owner-id',email:'owner@example.com',phone:'',authorization:'Bearer owner-token'},
   };
@@ -111,10 +112,16 @@ test('off-route alerts are created for approved participants and visible to the 
   assert.equal(alerts[0].kind,'off-route');
   assert.equal(alerts[0].distanceM,120);
 
+  const sweepResponse=await s.api.GET(new Request('https://app.example/api/live-walkers?eventId=501&alerts=1',{headers:auth('sweep-token')}));
+  assert.equal(sweepResponse.status,200,await sweepResponse.clone().text());
+  const sweepAlerts=await sweepResponse.json();
+  assert.equal(sweepAlerts.length,1);
+  assert.equal(sweepAlerts[0].kind,'off-route');
+
   const denied=await s.api.GET(new Request('https://app.example/api/live-walkers?eventId=501&alerts=1',{headers:auth('participant-token')}));
   assert.equal(denied.status,403);
 
-  const acknowledged=await s.api.DELETE(new Request(`https://app.example/api/live-walkers?eventId=501&alertId=${encodeURIComponent(alertId)}`,{method:'DELETE',headers:auth('guide-token')}));
+  const acknowledged=await s.api.DELETE(new Request(`https://app.example/api/live-walkers?eventId=501&alertId=${encodeURIComponent(alertId)}`,{method:'DELETE',headers:auth('sweep-token')}));
   assert.equal(acknowledged.status,200,await acknowledged.clone().text());
 });
 
@@ -127,6 +134,12 @@ test('off-route threshold settings are saved by the lead guide and read by parti
   const settings=await read.json();
   assert.equal(settings.offRouteLimit,5);
   assert.equal(settings.dataSendInterval,10);
+  const guideLocation=await s.api.POST(new Request('https://app.example/api/live-walkers',{method:'POST',headers:auth('guide-token'),body:JSON.stringify({eventId:501,name:'Rehber',lat:41.01,lon:29.01})}));
+  assert.equal(guideLocation.status,200,await guideLocation.clone().text());
+  const belowLimit=await s.api.POST(new Request('https://app.example/api/live-walkers',{method:'POST',headers:auth('participant-token'),body:JSON.stringify({eventId:501,action:'off-route',name:'Katılımcı',lat:41.05,lon:29.05,distanceM:4})}));
+  assert.equal(belowLimit.status,409,await belowLimit.clone().text());
+  const overLimit=await s.api.POST(new Request('https://app.example/api/live-walkers',{method:'POST',headers:auth('participant-token'),body:JSON.stringify({eventId:501,action:'off-route',name:'Katılımcı',lat:41.05,lon:29.05,distanceM:6})}));
+  assert.equal(overLimit.status,200,await overLimit.clone().text());
   const forbidden=await s.api.POST(new Request('https://app.example/api/live-walkers',{method:'POST',headers:auth('participant-token'),body:JSON.stringify({eventId:501,action:'settings',offRouteLimit:20,dataSendInterval:5})}));
   assert.equal(forbidden.status,403);
 });

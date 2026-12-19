@@ -54,13 +54,13 @@ async function context(request:Request,eventId:number){
   const guideLiveCutoff=Date.now()-Math.max(45_000,interval*1000+30_000);
   const guideRows=await env.DB.prepare("select user_id,name,updated_at from live_walkers where event_id=? and updated_at>=?").bind(eventId,guideLiveCutoff).all() as {results?:Array<{user_id:string;name:string;updated_at:number}>};
   const guideLive=guideWalkerIsLive((guideRows.results||[]).map(walker=>({userId:walker.user_id,name:walker.name,updatedAt:walker.updated_at})),event.leadGuideUserId,String(event.leadGuide||""),Date.now(),Math.max(45_000,interval*1000+30_000));
-  return {identity,db:env.DB,bucket:env.BUCKET,event,clubId:row!.club_id,manager,assignedLead,guideLive};
+  return {identity,db:env.DB,bucket:env.BUCKET,event,clubId:row!.club_id,manager,assignedLead,assignedSweep,guideLive};
 }
 
 export async function GET(request:Request){
   try{
     const url=new URL(request.url);const eventId=Number(url.searchParams.get("eventId"));
-    const {identity,db,bucket,manager,clubId}=await context(request,eventId);
+    const {identity,db,bucket,manager,clubId,assignedSweep}=await context(request,eventId);
     const cutoff=Date.now()-120_000;
     const avatarUserId=url.searchParams.get("avatar");
     if(avatarUserId){
@@ -90,8 +90,8 @@ export async function GET(request:Request){
       const settings=normalizeLiveSettings(saved?{offRouteLimit:saved.off_route_limit_m,dataSendInterval:saved.data_send_interval_s}:DEFAULT_LIVE_SETTINGS);
       return Response.json({...settings,updatedAt:saved?.updated_at||0},{headers:{"cache-control":"no-store"}});
     }
-    if(url.searchParams.get("alerts")==="1"){
-      if(!manager)throw new IdentityError("Güvenlik uyarılarını yalnızca kulüp yöneticisi ve atanmış ana rehber görüntüleyebilir.",403);
+      if(url.searchParams.get("alerts")==="1"){
+        if(!manager&&!assignedSweep)throw new IdentityError("Güvenlik uyarılarını yalnızca kulüp yöneticisi, ana rehber ve artçı rehber görüntüleyebilir.",403);
       await ensureSafetyAlertsTable(db);
       const result=await db.prepare("select id,user_id,name,kind,latitude,longitude,distance_m,created_at from live_safety_alerts where event_id=? and created_at>=? order by created_at desc limit 100").bind(eventId,Date.now()-30*60_000).all() as {results:SafetyAlertRow[]};
       return Response.json((result.results||[]).map(row=>({id:row.id,userId:row.user_id,name:row.name,kind:row.kind,lat:row.latitude,lon:row.longitude,distanceM:row.distance_m,createdAt:row.created_at})),{headers:{"cache-control":"no-store"}});
@@ -173,9 +173,9 @@ export async function DELETE(request:Request){
     const url=new URL(request.url);
     const eventId=Number(url.searchParams.get("eventId"));
     const alertId=url.searchParams.get("alertId");
-    const {identity,db,bucket,clubId,manager}=await context(request,eventId);
+    const {identity,db,bucket,clubId,manager,assignedSweep}=await context(request,eventId);
     if(alertId){
-      if(!manager)throw new IdentityError("Güvenlik uyarılarını yalnızca kulüp yöneticisi ve atanmış ana rehber onaylayabilir.",403);
+      if(!manager&&!assignedSweep)throw new IdentityError("Güvenlik uyarılarını yalnızca kulüp yöneticisi, ana rehber ve artçı rehber onaylayabilir.",403);
       await ensureSafetyAlertsTable(db);
       await db.prepare("delete from live_safety_alerts where id=? and event_id=? and club_id=?").bind(alertId,eventId,clubId).run();
       return Response.json({ok:true,acknowledged:true},{headers:{"cache-control":"no-store"}});
