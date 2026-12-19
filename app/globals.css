@@ -2613,3 +2613,13 @@ html body .page.participant-profile-details-page .participant-profile-details .p
 .archive-review-scores>div{min-height:32px;line-height:1.25}
 .archive-review-scores>div>span{display:flex;align-items:center;min-height:32px}
 .profile-panel .archive-review-scores strong{color:#fff!important}
+/* Rota oluşturma: sağdaki tüm harita kontrolleri tek sütunda 6px eşit aralıkla */
+.route-plan-fullscreen{--route-ctrl-top:calc(max(9px,env(safe-area-inset-top)) + 54px)}
+@media(max-width:430px){.route-plan-fullscreen{--route-ctrl-top:calc(max(7px,env(safe-area-inset-top)) + 49px)}}
+.route-plan-fullscreen .planner-map-controls{top:var(--route-ctrl-top)!important;right:10px!important;left:auto!important;gap:6px!important}
+.route-plan-fullscreen .route-map-activity-picker{top:calc(var(--route-ctrl-top) + 96px)!important;right:10px!important;gap:6px!important}
+.route-plan-fullscreen .planner-map-secondary-controls{top:calc(var(--route-ctrl-top) + 240px)!important;right:10px!important;left:auto!important;gap:6px!important}
+.route-plan-fullscreen .planner-layer-picker.dropdown-layer-picker,.route-plan-fullscreen .planner-layer-picker.icon-layer-picker{top:calc(var(--route-ctrl-top) + 288px)!important;right:10px!important;left:auto!important;transform:none!important}
+.route-plan-fullscreen .planner-map-actions.planner-undo-only{top:calc(var(--route-ctrl-top) + 336px)!important;right:10px!important;bottom:auto!important;left:auto!important}
+.route-plan-fullscreen .planner-map-controls button,.route-plan-fullscreen .route-map-activity-picker button,.route-plan-fullscreen .planner-map-secondary-controls button,.route-plan-fullscreen .planner-layer-picker.dropdown-layer-picker>.layer-menu-trigger,.route-plan-fullscreen .planner-undo-button{width:42px!important;min-width:42px!important;height:42px!important;min-height:42px!important;border-radius:12px!important}
+@media(max-width:430px){.route-plan-fullscreen .planner-map-controls,.route-plan-fullscreen .route-map-activity-picker,.route-plan-fullscreen .planner-map-secondary-controls,.route-plan-fullscreen .planner-layer-picker.dropdown-layer-picker,.route-plan-fullscreen .planner-map-actions.planner-undo-only{right:10px!important}}
