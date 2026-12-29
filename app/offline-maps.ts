@@ -30,6 +30,8 @@ export const OFFLINE_AREAS_STORAGE_KEY = "connecttrail-offline-map-areas-v1";
 export const OFFLINE_AREA_KEYS_PREFIX = "connecttrail-offline-area/";
 export const DEFAULT_ROUTE_BUFFER_METERS = 2000;
 export const MAX_OFFLINE_TILES = 12000;
+export const OFFLINE_SATELLITE_ROUTE_MIN_ZOOM = 14;
+export const OFFLINE_SATELLITE_ROUTE_MAX_ZOOM = 17;
 export const OFFLINE_AVERAGE_TILE_BYTES: Record<OfflineTileStyle, number> = {
   map: 22000,
   satellite: 48000,
@@ -185,6 +187,22 @@ export function offlineTilesForSelection(options: OfflineSelectionOptions): Offl
     }
   }
   return tiles;
+}
+
+/**
+ * Plans the satellite route download at z14–z17 without exceeding the tile limit.
+ * If z17 would exceed MAX_OFFLINE_TILES, the highest zoom is lowered until the route fits.
+ */
+export function planOfflineRouteSatelliteDownload(points: RoutePoint[]): { minZoom: number; maxZoom: number; tileCount: number } | null {
+  const valid = (points || []).filter(point => point && Number.isFinite(point.lat) && Number.isFinite(point.lon));
+  if (valid.length <= 1) return null;
+  for (let maxZoom = OFFLINE_SATELLITE_ROUTE_MAX_ZOOM; maxZoom >= OFFLINE_SATELLITE_ROUTE_MIN_ZOOM; maxZoom--) {
+    const tiles = offlineTilesForSelection({ style: "satellite", minZoom: OFFLINE_SATELLITE_ROUTE_MIN_ZOOM, maxZoom, points: valid, bufferMeters: DEFAULT_ROUTE_BUFFER_METERS });
+    if (tiles.length > 0 && tiles.length <= MAX_OFFLINE_TILES) {
+      return { minZoom: OFFLINE_SATELLITE_ROUTE_MIN_ZOOM, maxZoom, tileCount: tiles.length };
+    }
+  }
+  return null;
 }
 
 export function estimateOfflineSelection(options: OfflineSelectionOptions) {

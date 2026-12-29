@@ -4004,3 +4004,7 @@ html body .event-archive-list article .archive-review-summary .archive-review-co
   flex:none!important;
   color:#9cb3ab!important;
 }
+/* Harita ekranı çevrimdışı uydu indirme göstergesi */
+.map-offline-progress{position:absolute;z-index:90;top:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;max-width:calc(100% - 24px);padding:8px 10px 8px 13px;border-radius:999px;background:rgba(15,62,43,.94);color:#fff;font-size:11px;font-weight:800;line-height:1.2;white-space:nowrap;box-shadow:0 8px 20px rgba(0,0,0,.24);backdrop-filter:blur(8px)}
+.map-offline-progress b{color:#bfe7cf;font-size:10px;font-weight:850}
+.map-offline-progress button{display:grid;place-items:center;flex:0 0 22px;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:rgba(255,255,255,.16);color:#fff;font-size:14px;line-height:1;cursor:pointer}
