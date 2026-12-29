@@ -1,0 +1,12 @@
+ConnectTrail ile rotanı oluştur, kuşbakışı raporla, GPS ile kaydet ve arşivde sakla. 🌿
+
+Senaryo:
+01 · Giriş — Telefon ve şifreyle saniyeler içinde.
+02 · Rota oluştur — Haritada planla veya sıfırdan GPS ile kaydet.
+03 · Kuşbakışı rapor — Rotanı animasyonlu tepeden görünümle izle.
+04 · Rota arşivi — Tüm plan ve yürüyüşlerin tek yerde.
+05 · GPS kaydı — Yürürken mesafe, süre ve irtifa anında işlenir.
+
+Doğaya çık. Rotanı kaydet.
+
+#ConnectTrail #DoğaYürüyüşü #Trekking #HikingTürkiye #Outdoor #GPS #Rota #Yürüyüş #Doğa #Reels
