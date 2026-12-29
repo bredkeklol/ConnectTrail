@@ -2205,9 +2205,12 @@ body:has(.page.event-manager){background-color:#f7f6ec!important;background-imag
   .participant-saved-routes>.eyebrow{margin:0 55px 7px 0!important;color:#e65c2c!important;font-size:10px!important;letter-spacing:.15em!important}
   .participant-saved-routes>h1{margin:0 50px 9px 0!important;color:#145238!important;font-size:clamp(28px,8vw,35px)!important;line-height:1.05!important}
   .participant-saved-routes>.panel-desc{max-width:42ch;margin:0 0 16px!important;color:#536c5d!important;font-size:12px!important;line-height:1.5!important}
-  .participant-saved-routes>.participant-route-search{min-height:50px;margin:0 0 13px!important;padding:5px 11px!important;border:1px solid #b8d0bb!important;border-radius:15px!important;background:#fff!important;box-shadow:0 4px 12px rgba(30,76,51,.07)!important}
-  .participant-saved-routes>.participant-route-search>span{color:#137553!important}
-  .participant-saved-routes>.participant-route-search input{min-height:38px;padding:8px 3px!important;color:#173c2c!important;font-size:14px!important}
+  .participant-saved-routes>.participant-route-search{display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:center;gap:8px;min-height:52px;margin:0 0 13px!important;padding:4px 8px 4px 9px!important;border:4px solid #fff!important;border-radius:16px!important;background:#184b3c!important;box-shadow:0 8px 18px rgba(28,74,56,.18)!important}
+  .participant-saved-routes>.participant-route-search:focus-within{border-color:#fff!important;box-shadow:0 0 0 3px rgba(197,225,207,.55),0 8px 18px rgba(28,74,56,.18)!important}
+  .participant-saved-routes>.participant-route-search>span{color:#b9decd!important;font-size:19px}
+  .participant-saved-routes>.participant-route-search input{min-height:36px;padding:7px 2px!important;color:#f2faf6!important;font-size:15px!important}
+  .participant-saved-routes>.participant-route-search input::placeholder{color:#b6d6c8!important;opacity:1}
+  .participant-saved-routes>.participant-route-search>button{width:28px;height:28px;background:rgba(255,255,255,.14)!important;color:#f2faf6!important}
   .participant-saved-route-list{gap:12px!important;margin-top:0!important}
   .participant-saved-route-list article{display:grid!important;grid-template-columns:44px minmax(0,1fr)!important;align-items:start!important;gap:10px!important;padding:12px!important;border:1px solid #dce8d9!important;border-radius:19px!important;background:rgba(255,255,251,.97)!important;box-shadow:0 8px 20px rgba(30,76,51,.10)!important}
   .participant-saved-route-list .saved-route-symbol{grid-column:1;grid-row:1;width:44px!important;height:44px!important;margin-top:1px;border-radius:14px!important;background:linear-gradient(145deg,#e4f2d7,#d5ebcf)!important;color:#145c3e!important;font-size:23px!important}
