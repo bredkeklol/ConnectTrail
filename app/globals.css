@@ -2718,66 +2718,70 @@ html body .page.participant-profile-details-page .participant-profile-details .p
 
 /* Rotalarım: rota haritası arka planlı kart tasarımı */
 .route-journal-list{display:grid;gap:16px;margin-top:16px}
-.route-journal-card{position:relative;overflow:hidden;isolation:isolate;border:1px solid #d5e4d8;border-radius:22px;background:#e8f1e8;color:#153c2d;box-shadow:0 12px 30px rgba(5,40,26,.2);transition:transform .16s ease,box-shadow .16s ease}
-.route-journal-card:hover{transform:translateY(-2px);box-shadow:0 18px 36px rgba(5,40,26,.24)}
+.route-journal-card{position:relative;overflow:hidden;isolation:isolate;border:1px solid rgba(255,255,255,.16);border-radius:24px;background:#16241d;color:#fff;box-shadow:0 18px 40px rgba(5,28,19,.35);transition:transform .16s ease,box-shadow .16s ease}
+.route-journal-card:hover{transform:translateY(-2px);box-shadow:0 22px 46px rgba(5,28,19,.4)}
 .route-journal-map{position:absolute;z-index:0;inset:0;overflow:hidden;pointer-events:none}
-.route-journal-map .real-route-map{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;min-height:0!important;margin:0!important;border:0!important;border-radius:0!important;box-shadow:none!important;background:#e5efe6}
+.route-journal-map .real-route-map{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;min-height:0!important;margin:0!important;border:0!important;border-radius:0!important;box-shadow:none!important;background:#1d2a23}
 .route-journal-map .real-route-map>a,.route-journal-map .osm-route-marker small{display:none!important}
 .route-journal-map .osm-route-shadow{stroke:#fff!important;stroke-width:8!important}
 .route-journal-map .osm-route-line{stroke:#0c9b6d!important;stroke-width:5!important}
-.route-journal-map>span{display:grid;width:100%;height:100%;min-height:280px;place-items:center;color:#3a8c67;font-size:52px;background:linear-gradient(145deg,#edf4e9,#c8ddca)}
-.route-journal-card:after{content:"";position:absolute;z-index:1;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(250,253,249,.52) 0%,rgba(250,253,249,.14) 38%,rgba(247,252,247,.48) 100%)}
-.route-journal-surface{position:relative;z-index:2;display:grid;gap:13px;padding:15px}
-.route-journal-head{display:grid;grid-template-columns:58px minmax(0,1fr) auto;align-items:center;gap:13px;padding:12px 15px;border:1px solid rgba(255,255,255,.9);border-radius:18px;background:rgba(255,255,255,.84);box-shadow:0 4px 14px rgba(23,74,51,.08);backdrop-filter:blur(7px)}
-.route-journal-symbol{display:grid;width:56px;height:56px;place-items:center;border-radius:50%;background:linear-gradient(145deg,#6ed7a5,#279b75);color:#fff;font-size:29px;box-shadow:inset 0 0 0 2px rgba(255,255,255,.42),0 5px 12px rgba(14,83,57,.22)}
+.route-journal-map>span{display:grid;width:100%;height:100%;min-height:280px;place-items:center;color:#cfe6da;font-size:52px;background:linear-gradient(145deg,#2c4036,#182720)}
+.route-journal-card:after{content:"";position:absolute;z-index:1;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(7,20,15,.28) 0%,rgba(7,20,15,.42) 50%,rgba(7,20,15,.64) 100%)}
+.route-journal-surface{position:relative;z-index:2;display:grid;gap:12px;padding:14px}
+.route-journal-head{display:grid;grid-template-columns:58px minmax(0,1fr) auto;align-items:center;gap:13px;padding:11px 14px;border:1px solid rgba(255,255,255,.18);border-radius:18px;background:rgba(17,34,27,.7);box-shadow:0 8px 20px rgba(0,0,0,.22);backdrop-filter:blur(14px)}
+.route-journal-symbol{display:grid;width:56px;height:56px;place-items:center;border-radius:50%;background:linear-gradient(145deg,#b5efc8,#63c78f);color:#143326;font-size:29px;box-shadow:inset 0 0 0 2px rgba(255,255,255,.45),0 5px 12px rgba(0,0,0,.25)}
 .route-journal-title{min-width:0}
-.route-journal-title strong{display:block;margin:0;color:#153c2d!important;font-size:25px;font-weight:900;line-height:1.15;overflow-wrap:anywhere}
-.route-journal-title small{display:flex;align-items:center;gap:6px;margin:5px 0 0!important;color:#526e62!important;font-size:11px!important;font-weight:750;line-height:1.3}
-.route-journal-calendar{flex:none;width:15px;height:15px;color:#3e705d}
-.route-journal-activity{align-self:start;margin-top:2px;padding:7px 12px;border-radius:999px;background:#8dc5ae;color:#164a37;font-size:10px;font-weight:900;white-space:nowrap}
-.route-journal-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
-.route-journal-stats>span{display:flex;align-items:center;gap:10px;min-width:0;padding:11px 12px;border:1px solid rgba(255,255,255,.9);border-radius:16px;background:rgba(255,255,255,.82);box-shadow:0 4px 14px rgba(23,74,51,.08);backdrop-filter:blur(7px);grid-column:span 3}
-.route-journal-stats>span.stat-elevation,.route-journal-stats>span.stat-difficulty,.route-journal-stats>span.stat-direction{grid-column:span 2;gap:8px;padding:10px}
+.route-journal-title strong{display:block;margin:0;color:#fff!important;font-size:25px;font-weight:850;line-height:1.15;overflow-wrap:anywhere}
+.route-journal-title small{display:flex;align-items:center;gap:6px;margin:5px 0 0!important;color:#c9d9d0!important;font-size:11.5px!important;font-weight:650;line-height:1.3}
+.route-journal-calendar{flex:none;width:16px;height:16px;color:#c9d9d0}
+.route-journal-activity{align-self:start;margin-top:2px;padding:7px 13px;border:1px solid rgba(143,214,178,.38);border-radius:999px;background:rgba(37,112,84,.55);color:#c6f0db;font-size:10.5px;font-weight:800;letter-spacing:.01em;white-space:nowrap}
+.route-journal-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:9px}
+.route-journal-stats>span{display:flex;align-items:center;gap:9px;min-width:0;padding:10px 11px;border:1px solid rgba(255,255,255,.16);border-radius:15px;background:rgba(17,34,27,.72);box-shadow:0 6px 16px rgba(0,0,0,.18);backdrop-filter:blur(14px);grid-column:span 3}
+.route-journal-stats>span.stat-elevation,.route-journal-stats>span.stat-difficulty,.route-journal-stats>span.stat-direction{grid-column:span 2;gap:8px;padding:9px 10px}
 .route-journal-stats>span>span{display:grid;gap:2px;min-width:0}
-.route-journal-stats small{display:block;margin:0!important;color:#526d62!important;font-size:10px!important;font-weight:750;line-height:1.2}
-.route-journal-stats b{display:block;margin:0;color:#153d2d!important;font-size:17px;font-weight:900;line-height:1.2;white-space:nowrap}
+.route-journal-stats small{display:block;margin:0!important;color:#b9cbc2!important;font-size:10px!important;font-weight:650;line-height:1.2}
+.route-journal-stats b{display:block;margin:0;color:#fff!important;font-size:17px;font-weight:850;line-height:1.2;white-space:nowrap}
 .route-journal-stats .stat-elevation b,.route-journal-stats .stat-difficulty b,.route-journal-stats .stat-direction b{font-size:13px}
-.route-stat-icon{display:grid;flex:none;width:35px;height:35px;place-items:center;padding:7px;border-radius:11px;background:#e9f2ea;color:#2f6e58}
+.route-stat-icon{display:grid;flex:none;width:35px;height:35px;place-items:center;padding:7px;border:1px solid rgba(255,255,255,.14);border-radius:11px;background:rgba(255,255,255,.06);color:#bde6d1}
 .route-journal-stats .stat-elevation .route-stat-icon,.route-journal-stats .stat-difficulty .route-stat-icon,.route-journal-stats .stat-direction .route-stat-icon{width:31px;height:31px;padding:6px;border-radius:10px}
 .route-stat-icon svg{display:block;width:100%;height:100%}
 .route-difficulty{display:inline-block!important;padding:3px 9px;border-radius:999px;color:#fff!important;font-size:11px!important;font-weight:850!important;line-height:1.15!important}
 .route-difficulty.easy{background:#3f9c67}
 .route-difficulty.moderate{background:#d39136}
 .route-difficulty.hard{background:#c25a4b}
-.route-journal-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.route-journal-actions button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px!important;padding:10px 16px!important;border-radius:13px!important;font-size:15px!important;font-weight:900!important}
-.route-journal-details{background:linear-gradient(135deg,#2b9e75,#155d45)!important;color:#fff!important;box-shadow:0 8px 18px rgba(18,91,63,.25)!important}
-.route-journal-details span{font-size:24px;font-weight:400;line-height:.8}
-.route-journal-delete{background:#f7e4e1!important;color:#9b4235!important;border:1px solid #edc9c2!important}
-.route-journal-delete span{font-size:20px;line-height:1}
+.route-journal-stats .route-difficulty{padding:3px 10px;border:1px solid rgba(255,255,255,.18);color:#d9f6e8!important;font-size:11px!important}
+.route-journal-stats .route-difficulty.easy{background:rgba(42,142,102,.75)}
+.route-journal-stats .route-difficulty.moderate{background:rgba(177,122,50,.8)}
+.route-journal-stats .route-difficulty.hard{background:rgba(178,81,72,.82)}
+.route-journal-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.route-journal-actions button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:50px!important;padding:10px 16px!important;border-radius:16px!important;font-size:16px!important;font-weight:850!important;backdrop-filter:blur(10px)}
+.route-journal-details{background:linear-gradient(135deg,#38c791,#1e9b72)!important;color:#fff!important;border:1px solid rgba(161,240,203,.35)!important;box-shadow:0 10px 22px rgba(13,105,73,.32)!important}
+.route-journal-details span{font-size:25px;font-weight:500;line-height:.8}
+.route-journal-delete{background:rgba(196,94,91,.9)!important;color:#fff!important;border:1px solid rgba(255,176,170,.42)!important;box-shadow:0 10px 22px rgba(80,24,24,.24)!important}
+.route-journal-delete span{font-size:19px;line-height:1}
 .route-journal-actions .route-journal-details:only-child{grid-column:1/-1}
 @media(max-width:520px){
   .route-journal-list{gap:12px}
-  .route-journal-card{border-radius:18px}
-  .route-journal-surface{gap:8px;padding:10px}
-  .route-journal-head{grid-template-columns:44px minmax(0,1fr) auto;gap:8px;padding:10px;border-radius:14px}
-  .route-journal-symbol{width:42px;height:42px;font-size:22px}
-  .route-journal-title strong{font-size:19px}
-  .route-journal-title small{margin-top:3px!important;font-size:9px!important;gap:4px}
-  .route-journal-calendar{width:12px;height:12px}
-  .route-journal-activity{padding:5px 9px;font-size:8px}
+  .route-journal-card{border-radius:20px}
+  .route-journal-surface{gap:9px;padding:11px}
+  .route-journal-head{grid-template-columns:48px minmax(0,1fr) auto;gap:9px;padding:10px 11px;border-radius:15px}
+  .route-journal-symbol{width:48px;height:48px;font-size:25px}
+  .route-journal-title strong{font-size:23px}
+  .route-journal-title small{margin-top:3px!important;font-size:10.5px!important;gap:5px}
+  .route-journal-calendar{width:13px;height:13px}
+  .route-journal-activity{padding:5px 10px;font-size:9.5px}
   .route-journal-stats{gap:7px}
-  .route-journal-stats>span{gap:7px;padding:8px;border-radius:12px}
-  .route-journal-stats>span.stat-elevation,.route-journal-stats>span.stat-difficulty,.route-journal-stats>span.stat-direction{gap:5px;padding:7px}
-  .route-stat-icon{width:28px;height:28px;padding:6px;border-radius:9px}
-  .route-journal-stats .stat-elevation .route-stat-icon,.route-journal-stats .stat-difficulty .route-stat-icon,.route-journal-stats .stat-direction .route-stat-icon{width:25px;height:25px;padding:5px;border-radius:8px}
-  .route-journal-stats small{font-size:8px!important}
-  .route-journal-stats b{font-size:13px}
-  .route-journal-stats .stat-elevation b,.route-journal-stats .stat-difficulty b,.route-journal-stats .stat-direction b{font-size:10px}
-  .route-difficulty{padding:2px 7px;font-size:9px!important}
+  .route-journal-stats>span{gap:7px;padding:9px 8px;border-radius:13px}
+  .route-journal-stats>span.stat-elevation,.route-journal-stats>span.stat-difficulty,.route-journal-stats>span.stat-direction{gap:5px;padding:8px 7px}
+  .route-stat-icon{width:30px;height:30px;padding:6px;border-radius:9px}
+  .route-journal-stats .stat-elevation .route-stat-icon,.route-journal-stats .stat-difficulty .route-stat-icon,.route-journal-stats .stat-direction .route-stat-icon{width:26px;height:26px;padding:5px;border-radius:8px}
+  .route-journal-stats small{font-size:9.5px!important}
+  .route-journal-stats b{font-size:16px}
+  .route-journal-stats .stat-elevation b,.route-journal-stats .stat-difficulty b,.route-journal-stats .stat-direction b{font-size:12px}
+  .route-journal-stats .route-difficulty{padding:2px 8px;font-size:9.5px!important}
   .route-journal-actions{gap:8px}
-  .route-journal-actions button{min-height:40px!important;padding:8px 10px!important;border-radius:11px!important;font-size:12px!important}
-  .route-journal-details span{font-size:20px}
+  .route-journal-actions button{min-height:46px!important;padding:9px 10px!important;border-radius:13px!important;font-size:15px!important}
+  .route-journal-details span{font-size:23px}
 }
 
 /* Yürüyüş geçmişim: açık yeşil yatay rota kartı */
