@@ -1,4 +1,4 @@
-CREATE TABLE `phone_signup_codes` (
+CREATE TABLE IF NOT EXISTS `phone_signup_codes` (
 	`phone` text PRIMARY KEY NOT NULL,
 	`code_salt` text,
 	`code_hash` text,

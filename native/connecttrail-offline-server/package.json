@@ -1,0 +1,35 @@
+{
+  "name": "@connecttrail/offline-server",
+  "version": "1.0.0",
+  "description": "ConnectTrail Capacitor plugin: loopback HTTP server serving offline MBTiles to the WebView.",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/plugin.cjs",
+  "module": "dist/esm/index.js",
+  "types": "dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/esm/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/plugin.cjs"
+    }
+  },
+  "files": [
+    "dist/",
+    "android/",
+    "ios/",
+    "Package.swift",
+    "ConnectTrailOfflineServer.podspec"
+  ],
+  "capacitor": {
+    "ios": {
+      "src": "ios"
+    },
+    "android": {
+      "src": "android"
+    }
+  },
+  "peerDependencies": {
+    "@capacitor/core": ">=7.0.0"
+  }
+}

@@ -1,7 +1,7 @@
 import { getAuthenticatedIdentity, identityFailure, IdentityError } from "../../../server-identity";
 import { ensurePhoneTables } from "../../../phone-store";
 import { NetgsmConfigError, NetgsmSendError, sendNetgsmOtp } from "../../../netgsm";
-import { allowRequest } from "../../../rate-limit";
+import { allowRequestShared } from "../../../rate-limit";
 import {
   PHONE_CODE_TTL_MS,
   PHONE_RESEND_COOLDOWN_MS,
@@ -31,7 +31,7 @@ export async function POST(request: Request) {
       const retryAfter = Math.ceil((PHONE_RESEND_COOLDOWN_MS - (now - existing.last_sent_at)) / 1000);
       return jsonError(`Yeni kod için ${retryAfter} saniye bekleyin.`, 429, { retryAfter });
     }
-    if (!allowRequest(`phone-send:${identity.id}`, 5, 60 * 60_000)) return jsonError("Çok fazla SMS isteği gönderildi. Lütfen bir süre sonra tekrar deneyin.", 429);
+    if (!(await allowRequestShared(db, `phone-send:${identity.id}`, 5, 60 * 60_000))) return jsonError("Çok fazla SMS isteği gönderildi. Lütfen bir süre sonra tekrar deneyin.", 429);
     const code = generateOtpCode();
     const saltBytes = crypto.getRandomValues(new Uint8Array(16));
     const salt = Array.from(saltBytes, byte => byte.toString(16).padStart(2, "0")).join("");

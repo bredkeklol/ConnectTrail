@@ -1,6 +1,6 @@
 import { ensurePhoneTables } from "../../../../../phone-store";
 import { NetgsmConfigError, NetgsmSendError, sendNetgsmOtp } from "../../../../../netgsm";
-import { allowRequest } from "../../../../../rate-limit";
+import { allowRequestShared, clientIp } from "../../../../../rate-limit";
 import { PhoneLoginError, getSupabaseAdminKey } from "../../../../../supabase-admin";
 import {
   PHONE_CODE_TTL_MS,
@@ -13,6 +13,12 @@ import {
 const noStore = { "cache-control": "no-store" };
 const jsonError = (error: string, status: number, extra: Record<string, unknown> = {}) =>
   Response.json({ error, ...extra }, { status, headers: noStore });
+const genericSent = (phone: string) => Response.json({
+  ok: true,
+  phone,
+  expiresInSeconds: Math.round(PHONE_CODE_TTL_MS / 1000),
+  cooldownSeconds: Math.round(PHONE_RESEND_COOLDOWN_MS / 1000),
+}, { headers: noStore });
 
 export async function POST(request: Request) {
   try {
@@ -24,17 +30,26 @@ export async function POST(request: Request) {
     if (!env.DB) return jsonError("Telefon doğrulama servisine şu anda ulaşılamıyor.", 503);
     const db = env.DB;
     await ensurePhoneTables(db);
-    const clientIp = (request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
-    if (!allowRequest(`phone-signup-send-ip:${clientIp}`, 30, 60 * 60_000)) return jsonError("Çok fazla SMS isteği gönderildi. Lütfen bir süre sonra tekrar deneyin.", 429);
-    const verified = await db.prepare("SELECT user_id FROM phone_verifications WHERE phone=? AND status='verified' LIMIT 1").bind(phone).first<{ user_id: string }>();
-    if (verified?.user_id) return jsonError("Bu telefon numarasıyla zaten bir hesap var. Giriş yapmayı deneyin.", 409);
+    const ip = clientIp(request);
+    if (!(await allowRequestShared(db, `phone-signup-send-ip:${ip}`, 30, 60 * 60_000))) return jsonError("Çok fazla SMS isteği gönderildi. Lütfen bir süre sonra tekrar deneyin.", 429);
     const existing = await db.prepare("SELECT last_sent_at FROM phone_signup_codes WHERE phone=?").bind(phone).first<{ last_sent_at: number }>();
     const now = Date.now();
     if (existing?.last_sent_at && now - existing.last_sent_at < PHONE_RESEND_COOLDOWN_MS) {
       const retryAfter = Math.ceil((PHONE_RESEND_COOLDOWN_MS - (now - existing.last_sent_at)) / 1000);
       return jsonError(`Yeni kod için ${retryAfter} saniye bekleyin.`, 429, { retryAfter });
     }
-    if (!allowRequest(`phone-signup-send:${phone}`, 5, 60 * 60_000)) return jsonError("Çok fazla SMS isteği gönderildi. Lütfen bir süre sonra tekrar deneyin.", 429);
+    const allowed = await allowRequestShared(db, `phone-signup-send:${phone}`, 5, 60 * 60_000);
+    // Do not reveal whether the number already has an account. Existing accounts
+    // get the same response and a cooldown row, but no SMS is sent.
+    const verified = await db.prepare("SELECT user_id FROM phone_verifications WHERE phone=? AND status='verified' LIMIT 1").bind(phone).first<{ user_id: string }>();
+    if (verified?.user_id) {
+      if (!allowed) return jsonError("Çok fazla SMS isteği gönderildi. Lütfen bir süre sonra tekrar deneyin.", 429);
+      await db.prepare(
+        "INSERT INTO phone_signup_codes (phone,code_salt,code_hash,expires_at,attempts,last_sent_at,updated_at) VALUES (?,NULL,NULL,NULL,0,?,?) ON CONFLICT(phone) DO UPDATE SET code_salt=NULL,code_hash=NULL,expires_at=NULL,attempts=0,last_sent_at=excluded.last_sent_at,updated_at=excluded.updated_at WHERE phone_signup_codes.last_sent_at<=?",
+      ).bind(phone, now, now, now - PHONE_RESEND_COOLDOWN_MS).run();
+      return genericSent(phone);
+    }
+    if (!allowed) return jsonError("Çok fazla SMS isteği gönderildi. Lütfen bir süre sonra tekrar deneyin.", 429);
     const code = generateOtpCode();
     const saltBytes = crypto.getRandomValues(new Uint8Array(16));
     const salt = Array.from(saltBytes, byte => byte.toString(16).padStart(2, "0")).join("");
@@ -56,7 +71,7 @@ export async function POST(request: Request) {
       if (error instanceof NetgsmSendError) return jsonError(error.message, error.status);
       throw error;
     }
-    return Response.json({ ok: true, phone, expiresInSeconds: Math.round(PHONE_CODE_TTL_MS / 1000), cooldownSeconds: Math.round(PHONE_RESEND_COOLDOWN_MS / 1000) }, { headers: noStore });
+    return genericSent(phone);
   } catch (error) {
     if (error instanceof PhoneLoginError) return jsonError(error.message, error.status);
     return jsonError("Doğrulama kodu gönderilemedi. Lütfen tekrar deneyin.", 502);

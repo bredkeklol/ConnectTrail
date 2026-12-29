@@ -1,4 +1,5 @@
 import {getClubAccess,clubAccessFailure,ClubAccessError} from "../../club-access-server";
+import {allowRequestShared} from "../../rate-limit";
 
 type ClubSettings={twoFactor?:boolean;criticalApproval?:boolean;retentionDays?:string;manager?:string;managerAssistant?:string;updatedAt?:string};
 const noStore={"cache-control":"no-store"};
@@ -30,6 +31,7 @@ export async function POST(request:Request){
   try{
     const access=await getClubAccess(request);const manager=access.role==="owner"||access.role==="assistant";
     if(!manager)throw new ClubAccessError("Güvenlik ayarlarını değiştirme yetkiniz yok.",403);
+    if(!(await allowRequestShared(access.db,`club-settings-write:${access.userId}`,60,60_000)))throw new ClubAccessError("Çok fazla ayar güncelleme isteği yapıldı.",429);
     const length=Number(request.headers.get("content-length")||0);if(length>64*1024)throw new ClubAccessError("İstek boyut sınırını aşıyor.",413);
     const body=await request.json() as {settings?:unknown};
     const patch=sanitize(body.settings);

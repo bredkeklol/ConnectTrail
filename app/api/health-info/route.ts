@@ -1,5 +1,6 @@
 import {getIdentity,identityFailure,IdentityError} from "../../server-identity";
 import {encryptClubIdentity,decryptClubIdentity} from "../../club-data-security";
+import {allowRequestShared} from "../../rate-limit";
 
 type HealthPayload={eventName?:string;participantName?:string;hasCondition?:boolean;conditions?:string[];conditionNote?:string;allergies?:string[];allergyNote?:string;medicine?:string;medicineLocation?:string;emergencyInstruction?:string;emergencyContact?:string;consentProcess?:boolean;consentShare?:boolean;updatedAt?:string};
 const noStore={"cache-control":"no-store"};
@@ -34,6 +35,7 @@ export async function GET(request:Request){
 export async function POST(request:Request){
   try{
     const identity=await getIdentity(request);const env=await runtime();const db=env.DB;if(!db)throw new IdentityError("Sağlık bilgisi şu anda kaydedilemiyor.",503);
+    if(!(await allowRequestShared(db,`health-info-write:${identity.id}`,30,60_000)))throw new IdentityError("Çok fazla sağlık bilgisi güncelleme isteği yapıldı.",429);
     const length=Number(request.headers.get("content-length")||0);if(length>64*1024)throw new IdentityError("İstek boyut sınırını aşıyor.",413);
     const body=await request.json() as {eventId?:number;health?:unknown};
     const eventId=Math.trunc(Number(body.eventId));

@@ -1,7 +1,7 @@
 import {getIdentity,identityFailure,IdentityError} from "../../server-identity";
-import {getClubDirectory} from "../../club-access-server";
-import {guideWalkerIsLive,isAssignedSweepGuide} from "../../live-safety";
+import {guideWalkerIsLive} from "../../live-safety";
 import {DEFAULT_LIVE_SETTINGS,normalizeLiveSettings} from "../../live-settings";
+import {allowRequestShared} from "../../rate-limit";
 
 type StoredEvent={id:number;clubId?:string;published?:boolean;cancelledAt?:string;completedAt?:string;rawDate?:string;liveStartedAt?:string;leadGuide?:string;leadGuideUserId?:string;sweepGuide?:string;sweepGuideUserId?:string};
 type WalkerRow={event_id:number;user_id:string;name:string;latitude:number;longitude:number;avatar_key:string|null;updated_at:number};
@@ -30,7 +30,6 @@ async function ensureLiveSettingsTable(db:D1Database){
 
 async function context(request:Request,eventId:number){
   const identity=await getIdentity(request);
-  await getClubDirectory(request);
   if(!Number.isSafeInteger(eventId)||eventId<=0)throw new IdentityError("Geçersiz etkinlik.",400);
   const {env}=await import("cloudflare:workers");
   if(!env.DB||!env.BUCKET)throw new Error("Live walker storage is unavailable");
@@ -38,13 +37,10 @@ async function context(request:Request,eventId:number){
   const event=row?JSON.parse(row.payload_json) as StoredEvent:null;
   if(!event?.published||event.cancelledAt||event.completedAt)throw new IdentityError("Etkinlik yayında değil.",404);
   const membership=await env.DB.prepare("select role from club_memberships where club_id=? and (user_id=? or email=?) and status='active'").bind(row?.club_id,identity.id,identity.email).first() as {role:string}|null;
-  const ownGuide=await env.DB.prepare("select payload_json from club_records_clean_v535 where club_id=? and kind='guide' and target_user_id=? limit 1").bind(row?.club_id,identity.id).first() as {payload_json:string}|null;
-  let legacyAssignedLead=false;
-  if(ownGuide&&event?.leadGuide)try{legacyAssignedLead=String((JSON.parse(ownGuide.payload_json) as {name?:string}).name||"").trim().toLocaleLowerCase("tr-TR")===String(event.leadGuide).trim().toLocaleLowerCase("tr-TR")}catch{}
-  const assignedLead=Boolean(event?.leadGuideUserId===identity.id||legacyAssignedLead);
-  let ownGuideName="";
-  if(ownGuide)try{ownGuideName=String((JSON.parse(ownGuide.payload_json) as {name?:string}).name||"").trim()}catch{}
-  const assignedSweep=isAssignedSweepGuide(event?.sweepGuideUserId,String(event?.sweepGuide||""),identity.id,ownGuideName);
+  // Guide/sweep authority comes only from account ids bound at publish time.
+  // Display names are user-editable and must never grant access.
+  const assignedLead=Boolean(event.leadGuideUserId&&event.leadGuideUserId===identity.id);
+  const assignedSweep=Boolean(event.sweepGuideUserId&&event.sweepGuideUserId===identity.id);
   const response=await env.DB.prepare("select status,approved from event_responses where event_id=? and user_id=?").bind(eventId,identity.id).first() as {status:string;approved:number}|null;
   const manager=membership?.role==='owner'||membership?.role==='assistant'||assignedLead;
   if(!manager&&!assignedSweep&&!(response?.status==="joining"&&response.approved))throw new IdentityError("Bu yürüyüşün canlı konumlarına erişim izniniz yok.",403);
@@ -54,7 +50,8 @@ async function context(request:Request,eventId:number){
   const guideLiveCutoff=Date.now()-Math.max(45_000,interval*1000+30_000);
   const guideRows=await env.DB.prepare("select user_id,name,updated_at from live_walkers where event_id=? and updated_at>=?").bind(eventId,guideLiveCutoff).all() as {results?:Array<{user_id:string;name:string;updated_at:number}>};
   const guideLive=guideWalkerIsLive((guideRows.results||[]).map(walker=>({userId:walker.user_id,name:walker.name,updatedAt:walker.updated_at})),event.leadGuideUserId,String(event.leadGuide||""),Date.now(),Math.max(45_000,interval*1000+30_000));
-  return {identity,db:env.DB,bucket:env.BUCKET,event,clubId:row!.club_id,manager,assignedLead,assignedSweep,guideLive};
+  const canEditLiveSettings=Boolean(assignedLead||membership?.role==='owner'||membership?.role==='assistant');
+  return {identity,db:env.DB,bucket:env.BUCKET,event,clubId:row!.club_id,manager,assignedLead,assignedSweep,guideLive,canEditLiveSettings};
 }
 
 export async function GET(request:Request){
@@ -104,9 +101,10 @@ export async function GET(request:Request){
 export async function POST(request:Request){
   try{
     const body=await request.json() as {action?:"sos"|"off-route"|"settings";eventId?:number;name?:string;lat?:number;lon?:number;distanceM?:number;offRouteLimit?:number;dataSendInterval?:number;photo?:string|null;routePoints?:Array<{lat?:number;lon?:number;ele?:number;breakBefore?:boolean}>;trackStartedAt?:number};
-    const eventId=Number(body.eventId);const {identity,db,bucket,clubId,guideLive,assignedLead,event}=await context(request,eventId);
+    const eventId=Number(body.eventId);const {identity,db,bucket,clubId,guideLive,assignedLead,canEditLiveSettings,event}=await context(request,eventId);
+    if(!(await allowRequestShared(db,`live-walkers-write:${identity.id}`,300,60_000)))throw new IdentityError("Çok fazla canlı konum isteği gönderildi. Lütfen kısa süre sonra deneyin.",429);
     if(body.action==="settings"){
-      if(!assignedLead)throw new IdentityError("Canlı ayarları yalnızca atanmış ana rehber değiştirebilir.",403);
+      if(!canEditLiveSettings)throw new IdentityError("Canlı ayarları yalnızca atanmış ana rehber değiştirebilir.",403);
       const settings=normalizeLiveSettings({offRouteLimit:body.offRouteLimit,dataSendInterval:body.dataSendInterval});
       if(settings.offRouteLimit!==body.offRouteLimit||settings.dataSendInterval!==body.dataSendInterval)throw new IdentityError("Canlı güvenlik ayarları geçersiz.",400);
       await ensureLiveSettingsTable(db);
@@ -159,7 +157,8 @@ export async function POST(request:Request){
         if(!match)throw new IdentityError("Profil fotoğrafı geçersiz.",400);
         const bytes=Uint8Array.from(atob(match[1]),character=>character.charCodeAt(0));
         if(bytes.byteLength>48_000)throw new IdentityError("Profil fotoğrafı çok büyük.",400);
-        avatarKey=`live-avatars/${identity.id}.jpg`;
+        if(bytes.byteLength<3||bytes[0]!==0xFF||bytes[1]!==0xD8||bytes[2]!==0xFF)throw new IdentityError("Profil fotoğrafı geçersiz.",400);
+        avatarKey=`live-avatars/${eventId}/${identity.id}.jpg`;
         await bucket.put(avatarKey,bytes,{httpMetadata:{contentType:"image/jpeg"}});
       }else if(avatarKey){await bucket.delete(avatarKey);avatarKey=null}
     }

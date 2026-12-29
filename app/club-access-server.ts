@@ -5,7 +5,11 @@ type ClubRuntimeEnv={DB?:D1Database;CLUB_OWNER_EMAIL?:string};
 
 async function runtime(){const {env}=await import('cloudflare:workers');return env as unknown as ClubRuntimeEnv}
 
+let legacyClubEnsured=false;
+
 async function ensureLegacyClub(db:D1Database,ownerEmails:string[],userId:string,email:string){
+  // Bootstrap/reconcile once per isolate instead of writing on every API request.
+  if(legacyClubEnsured)return;
   const now=new Date().toISOString();
   const priorClub=await db.prepare('SELECT id FROM clubs WHERE id=?').bind(LEGACY_CLUB_ID).first();
   const profile=await db.prepare('SELECT name FROM club_profiles WHERE id=?').bind(LEGACY_CLUB_ID).first<{name:string}>();
@@ -25,6 +29,7 @@ async function ensureLegacyClub(db:D1Database,ownerEmails:string[],userId:string
     const oldAssistants=await db.prepare('SELECT email,created_at,granted_by FROM club_assistants_clean_v433').all<{email:string;created_at:string;granted_by:string}>();
     for(const assistant of oldAssistants.results||[]){const assistantEmail=assistant.email.trim().toLowerCase();if(!assistantEmail||ownerEmails.includes(assistantEmail))continue;await db.prepare("INSERT INTO club_memberships (id,club_id,user_id,email,role,status,created_by,created_at) VALUES (?,?,NULL,?,'assistant','active',?,?) ON CONFLICT(club_id,email) DO NOTHING").bind(`legacy-assistant:${LEGACY_CLUB_ID}:${assistantEmail}`,LEGACY_CLUB_ID,assistantEmail,assistant.granted_by,assistant.created_at).run()}
   }
+  legacyClubEnsured=true;
 }
 
 export async function getClubDirectory(request:Request){
@@ -54,7 +59,7 @@ export async function getPublicClubDirectory(request:Request){
     FROM clubs c LEFT JOIN club_profiles p ON p.id=c.id
     LEFT JOIN club_memberships mine ON mine.club_id=c.id AND lower(mine.email)=?
     ORDER BY name`).bind(email).all<{id:string;name:string;country:string;province:string;district:string;members:number;membershipStatus:string|null}>();
-  const eventRows=await db.prepare("SELECT club_id,payload_json FROM shared_events").all<{club_id:string;payload_json:string}>();
+  const eventRows=await db.prepare("SELECT club_id,payload_json FROM shared_events WHERE json_valid(payload_json) AND json_extract(payload_json,'$.completedAt') IS NOT NULL AND COALESCE(json_extract(payload_json,'$.cancelledAt'),'')=''").all<{club_id:string;payload_json:string}>();
   const eventStats=new Map<string,{walks:number;kilometers:number}>();
   for(const event of eventRows.results||[]){
     try{
@@ -76,17 +81,12 @@ export async function getPublicClubDirectory(request:Request){
       current.walks+=1;current.kilometers+=Number.isFinite(distance)?distance:0;eventStats.set(event.club_id,current);
     }catch{/* Bozuk etkinlik kaydı istatistiğe katılmaz. */}
   }
-  const reviewRows=await db.prepare("SELECT club_id,payload_json FROM club_records_clean_v535 WHERE kind='club_review'").all<{club_id:string;payload_json:string}>();
-  const reviewStats=new Map<string,{count:number;score:number}>();
-  for(const review of reviewRows.results||[]){
-    try{
-      const payload=JSON.parse(review.payload_json) as Record<string,unknown>;
-      const values=["organization","guidance","safety","routeMatch","satisfaction"].map(key=>Number(payload[key])).filter(Number.isFinite);
-      if(!values.length)continue;
-      const current=reviewStats.get(review.club_id)||{count:0,score:0};
-      current.count+=1;current.score+=values.reduce((sum,value)=>sum+value,0)/values.length;reviewStats.set(review.club_id,current);
-    }catch{/* Bozuk değerlendirme ortalamaya katılmaz. */}
-  }
+  const scoreColumns = "json_type(payload_json,'$.organization') IN ('integer','real') AND json_type(payload_json,'$.guidance') IN ('integer','real') AND json_type(payload_json,'$.safety') IN ('integer','real') AND json_type(payload_json,'$.routeMatch') IN ('integer','real') AND json_type(payload_json,'$.satisfaction') IN ('integer','real')";
+  const reviewRows=await db.prepare(`SELECT club_id,
+    SUM(CASE WHEN ${scoreColumns} THEN 1 ELSE 0 END) AS count,
+    SUM(CASE WHEN ${scoreColumns} THEN (json_extract(payload_json,'$.organization')+json_extract(payload_json,'$.guidance')+json_extract(payload_json,'$.safety')+json_extract(payload_json,'$.routeMatch')+json_extract(payload_json,'$.satisfaction'))/5.0 ELSE 0 END) AS score
+    FROM club_records_clean_v535 WHERE kind='club_review' AND json_valid(payload_json) GROUP BY club_id`).all<{club_id:string;count:number;score:number}>();
+  const reviewStats=new Map((reviewRows.results||[]).map(row=>[row.club_id,{count:Number(row.count)||0,score:Number(row.score)||0}]));
   return (rows.results||[]).map(row=>{
     const stat=reviewStats.get(row.id);const events=eventStats.get(row.id);
     return {id:row.id,name:row.name,country:row.country,province:row.province,district:row.district,members:Number(row.members)||0,walks:events?.walks||0,kilometers:events?Math.round(events.kilometers*10)/10:0,rating:stat&&stat.count?Math.round((stat.score/stat.count)*10)/10:0,reviews:stat?.count||0,membershipStatus:row.membershipStatus||null};

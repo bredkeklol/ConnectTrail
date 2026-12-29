@@ -8,5 +8,7 @@ const files = readdirSync(join(root, "tests"))
   .filter(file => /\.test\.(?:mjs|cjs)$/.test(file))
   .sort()
   .map(file => join("tests", file));
-const result = spawnSync(process.execPath, ["--test", ...files], { cwd: root, stdio: "inherit" });
+// Node 22.13 needs the explicit flag to import the .ts modules under test.
+const typeStrippingFlag = process.features.typescript ? [] : ["--experimental-strip-types"];
+const result = spawnSync(process.execPath, [...typeStrippingFlag, "--test", ...files], { cwd: root, stdio: "inherit" });
 process.exit(result.status ?? 1);

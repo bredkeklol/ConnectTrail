@@ -1,5 +1,6 @@
 import {getIdentity,IdentityError} from '../../server-identity';
 import {clubAccessFailure,getClubAccess,ClubAccessError} from '../../club-access-server';
+import {allowRequestShared} from '../../rate-limit';
 
 type MembershipRow={id:string;club_id:string;user_id:string|null;email:string;role:string;status:string;created_at:string};
 const noStore={"cache-control":"no-store"};
@@ -30,6 +31,7 @@ export async function POST(request:Request){
     const action=cleanText(body.action,32);
     if(action==='request'||action==='leave'){
       const identity=await getIdentity(request);const env=await runtime();const db=env.DB;if(!db)throw new ClubAccessError('Kulüp bilgilerine şu anda ulaşılamıyor.',503);
+      if(!(await allowRequestShared(db,`membership-request:${identity.id}`,30,60_000)))throw new ClubAccessError('Çok fazla üyelik isteği yapıldı.',429);
       const clubId=cleanText(body.clubId,160);if(!clubId)throw new ClubAccessError('Kulüp seçilmedi.',400);
       const club=await db.prepare('SELECT id,name FROM clubs WHERE id=?').bind(clubId).first<{id:string;name:string}>();if(!club)throw new ClubAccessError('Kulüp bulunamadı.',404);
       const email=identity.email.trim().toLowerCase();if(!email)throw new IdentityError('Doğrulanmış e-posta adresi bulunamadı.',400);
@@ -52,6 +54,7 @@ export async function POST(request:Request){
     if(action==='decide'){
       const access=await getClubAccess(request);
       if(access.role!=='owner'&&access.role!=='assistant')throw new ClubAccessError('Üyelik başvurularını yalnızca kulüp yöneticileri değerlendirebilir.',403);
+      if(!(await allowRequestShared(access.db,`membership-decide:${access.userId}`,120,60_000)))throw new ClubAccessError('Çok fazla üyelik kararı isteği yapıldı.',429);
       const userId=cleanText(body.userId,160);const status=cleanText(body.status,16);if(!userId||!(status==='approved'||status==='rejected'))throw new ClubAccessError('Geçersiz üyelik kararı.',400);
       const row=await access.db.prepare("SELECT id,email,status FROM club_memberships WHERE club_id=? AND user_id=? AND role='member'").bind(access.clubId,userId).first<{id:string;email:string;status:string}>();
       if(!row||row.status!=='pending')throw new ClubAccessError('Bekleyen üyelik başvurusu bulunamadı.',404);

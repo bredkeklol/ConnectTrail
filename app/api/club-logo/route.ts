@@ -40,6 +40,7 @@ export async function GET(request:Request){
 export async function POST(request:Request){
   try{
     const access=await getAccess(request);requireManager(access);const env=await runtime();if(!env.BUCKET)throw new ClubAccessError('Kulüp logosu deposuna şu anda ulaşılamıyor.',503);
+    const contentLength=Number(request.headers.get('content-length')||0);if(contentLength>8*1024*1024)throw new ClubAccessError('Logo isteği boyut sınırını aşıyor.',413);
     const body=await request.json() as {image?:unknown};if(typeof body.image!=='string')throw new ClubAccessError('Kaydedilecek logo seçilmedi.',400);
     let image;try{image=parseProfilePhoto(body.image)}catch(error){throw new ClubAccessError(error instanceof Error?error.message:'Geçerli bir logo seçin.',400)}
     const key=objectKey(access.clubId);const uploadedAt=new Date().toISOString();

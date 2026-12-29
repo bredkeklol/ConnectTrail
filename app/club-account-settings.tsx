@@ -1,11 +1,9 @@
 'use client';
 import {appStorage,apiFetch,readClubProfileSaveResponse,activeClubId,setActiveClubId} from './clean-storage';
 import {useEffect,useState} from 'react';
-import {SUPABASE_SESSION_KEY} from './supabase-auth';
 export function clubAuthHeaders(){
- let token='';try{token=JSON.parse(appStorage.getItem(SUPABASE_SESSION_KEY)||'{}').access_token||''}catch{}
  const clubId=activeClubId();
- return {'content-type':'application/json',authorization:`Bearer ${token}`,...(clubId?{'x-connecttrail-club-id':clubId}:{})};
+ return {'content-type':'application/json','x-connecttrail-request':'1',...(clubId?{'x-connecttrail-club-id':clubId}:{})};
 }
 export function ClubChooser(){
  const [clubs,setClubs]=useState<ClubChoice[]>([]),[selected,setSelected]=useState(activeClubId()),[error,setError]=useState('');

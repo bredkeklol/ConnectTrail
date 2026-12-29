@@ -1,4 +1,5 @@
 import {getIdentity,identityFailure,IdentityError} from "../../server-identity";
+import {allowRequestShared} from "../../rate-limit";
 
 type UserPreferences={participantAlerts?:Record<string,boolean>;consents?:Record<string,boolean>;readAnnouncements?:Array<string|number>;dismissedHistoryRoutes?:number[];updatedAt?:string};
 const noStore={"cache-control":"no-store"};
@@ -44,6 +45,7 @@ export async function GET(request:Request){
 export async function POST(request:Request){
   try{
     const identity=await getIdentity(request);const env=await runtime();if(!env.DB)throw new IdentityError("Tercihleriniz kaydedilemedi.",503);
+    if(!(await allowRequestShared(env.DB,`user-preferences-write:${identity.id}`,120,60_000)))throw new IdentityError("Çok fazla tercih güncelleme isteği yapıldı.",429);
     const length=Number(request.headers.get("content-length")||0);if(length>128*1024)throw new IdentityError("İstek boyut sınırını aşıyor.",413);
     const body=await request.json() as {preferences?:unknown};
     const patch=sanitize(body.preferences);

@@ -2,6 +2,8 @@ import {getIdentity,identityFailure,IdentityError} from "../../server-identity";
 import {getClubAccess,clubAccessFailure,ClubAccessError} from "../../club-access-server";
 import {archivePastEvent,istanbulToday} from "../../past-event-archive";
 import {canAccessEvent,visibleEventCondition} from "../../event-access";
+import {applyEventRetentionOnComplete} from "../../live-retention";
+import {allowRequestShared,clientIp} from "../../rate-limit";
 
 type StoredEvent={id?:unknown;published?:unknown;leadGuide?:unknown;leadGuideUserId?:unknown;[key:string]:unknown};
 type StaffEvent=StoredEvent&{published?:unknown;cancelledAt?:unknown;completedAt?:unknown;leadGuide?:unknown;leadGuideUserId?:unknown};
@@ -68,20 +70,80 @@ async function saveEventPublishNotices(db:D1Database,clubId:string,event:StoredE
 async function eventPermissions(db:D1Database,clubId:string,event:StaffEvent,identity:{id:string;email:string}){
   const membership=await db.prepare("select role from club_memberships where club_id=? and (user_id=? or lower(email)=?) and status='active'").bind(clubId,identity.id,identity.email.trim().toLowerCase()).first<{role:string}>();
   const manager=membership?.role==="owner"||membership?.role==="assistant";
-  let assignedLead=Boolean(event.leadGuideUserId&&String(event.leadGuideUserId)===identity.id);
-  if(!assignedLead&&!event.leadGuideUserId&&event.leadGuide){
-    const guide=await db.prepare("select payload_json from club_records_clean_v535 where club_id=? and kind='guide' and target_user_id=? limit 1").bind(clubId,identity.id).first<{payload_json:string}>();
-    if(guide){
-      let guidePayload:unknown=null;
-      try{guidePayload=JSON.parse(guide.payload_json)}catch{}
-      if(guidePayload&&typeof guidePayload==="object"&&"name" in guidePayload){
-        const guideName=String(guidePayload.name||"").trim().replace(/\s+/g," ").toLocaleLowerCase("tr-TR");
-        const eventLeadName=String(event.leadGuide||"").trim().replace(/\s+/g," ").toLocaleLowerCase("tr-TR");
-        assignedLead=guideName===eventLeadName;
-      }
-    }
-  }
+  // Only the account id bound at publish time grants guide authority. Names
+  // are user-editable and must never be used for authorization.
+  const assignedLead=Boolean(event.leadGuideUserId&&String(event.leadGuideUserId)===identity.id);
   return {manager,assignedLead};
+}
+
+const EVENT_TEXT_LIMITS:Record<string,number>={name:160,date:80,rawDate:32,time:40,point:160,feePayment:80,route:400,routeType:40,leadGuide:120,sweepGuide:120,publishedAt:40,liveStartedAt:40,cancelledAt:40,cancellationReason:240,completedAt:40,editedAt:40,capacityFullNotifiedAt:40,clonedFrom:240,coverPhotoId:120,archiveCoverPhotoId:120,archivedAt:40};
+const EVENT_PHOTO_LIMITS:Record<string,number>={id:120,key:300,url:600,name:200,caption:300,uploadedAt:40};
+
+function safeEventText(value:unknown,max:number){return typeof value==="string"?value.slice(0,max):undefined}
+function sanitizeEventPhotos(value:unknown){
+  if(!Array.isArray(value))return undefined;
+  return value.slice(0,30).flatMap(item=>{
+    if(!item||typeof item!=="object"||Array.isArray(item))return [];
+    const source=item as Record<string,unknown>;const photo:Record<string,unknown>={};
+    for(const [key,limit] of Object.entries(EVENT_PHOTO_LIMITS)){
+      const text=safeEventText(source[key],limit);
+      if(text!==undefined)photo[key]=text;
+    }
+    return Object.keys(photo).length?[photo]:[];
+  });
+}
+function sanitizeRoutePoints(value:unknown){
+  if(!Array.isArray(value))return undefined;
+  const points:Array<{lat:number;lon:number;ele?:number;breakBefore?:boolean}>=[];
+  for(const item of value){
+    if(points.length>=4000)break;
+    if(!item||typeof item!=="object"||Array.isArray(item))continue;
+    const p=item as Record<string,unknown>;
+    if(typeof p.lat!=="number"||!Number.isFinite(p.lat)||Math.abs(p.lat)>90)continue;
+    if(typeof p.lon!=="number"||!Number.isFinite(p.lon)||Math.abs(p.lon)>180)continue;
+    const point:{lat:number;lon:number;ele?:number;breakBefore?:boolean}={lat:p.lat,lon:p.lon};
+    if(typeof p.ele==="number"&&Number.isFinite(p.ele))point.ele=p.ele;
+    if(p.breakBefore===true)point.breakBefore=true;
+    points.push(point);
+  }
+  return points;
+}
+function sanitizeStoredEvent(raw:StoredEvent,clubId:string,leadGuideUserId:string,sweepGuideUserId:string):StoredEvent{
+  const source=raw as Record<string,unknown>;
+  const clean:Record<string,unknown>={id:Number(source.id),clubId};
+  for(const [key,limit] of Object.entries(EVENT_TEXT_LIMITS)){
+    const text=safeEventText(source[key],limit);
+    if(text!==undefined)clean[key]=text;
+  }
+  const capacity=source.capacity;
+  if(typeof capacity==="string")clean.capacity=capacity.slice(0,20);else if(typeof capacity==="number"&&Number.isFinite(capacity))clean.capacity=String(capacity);
+  if(typeof source.published==="boolean")clean.published=source.published;
+  if(typeof source.archiveWorkingCopy==="boolean")clean.archiveWorkingCopy=source.archiveWorkingCopy;
+  if(typeof source.routeDistanceKm==="number"&&Number.isFinite(source.routeDistanceKm))clean.routeDistanceKm=Math.max(0,source.routeDistanceKm);
+  if(typeof source.feeAmount==="number"&&Number.isFinite(source.feeAmount))clean.feeAmount=Math.max(0,source.feeAmount);
+  if(typeof source.durationMinutes==="number"&&Number.isFinite(source.durationMinutes))clean.durationMinutes=Math.max(0,source.durationMinutes);
+  if(typeof source.archiveSourceId==="number"&&Number.isSafeInteger(source.archiveSourceId))clean.archiveSourceId=source.archiveSourceId;
+  const points=sanitizeRoutePoints(source.routePoints);if(points!==undefined)clean.routePoints=points;
+  const photos=sanitizeEventPhotos(source.photos);if(photos!==undefined)clean.photos=photos;
+  const archivePhotos=sanitizeEventPhotos(source.archivePhotos);if(archivePhotos!==undefined)clean.archivePhotos=archivePhotos;
+  if(leadGuideUserId)clean.leadGuideUserId=leadGuideUserId;else delete clean.leadGuideUserId;
+  if(sweepGuideUserId)clean.sweepGuideUserId=sweepGuideUserId;else delete clean.sweepGuideUserId;
+  // responses are local UI state and are never persisted inside shared events.
+  delete clean.responses;
+  return clean as StoredEvent;
+}
+
+async function resolveOrVerifyGuideUserId(db:D1Database,clubId:string,explicit:unknown,name:unknown){
+  const guideName=String(name||"").trim();
+  if(guideName){
+    const resolved=await resolveGuideUserId(db,clubId,"",guideName);
+    if(resolved)return resolved;
+  }
+  const given=String(explicit||"").trim();
+  if(!given)return "";
+  const row=await db.prepare(`SELECT 1 AS ok WHERE EXISTS (SELECT 1 FROM club_memberships WHERE club_id=? AND status='active' AND (user_id=? OR lower(email)=lower(?)))
+    OR EXISTS (SELECT 1 FROM club_records_clean_v535 WHERE club_id=? AND kind IN ('guide','member_profile') AND target_user_id=?) LIMIT 1`).bind(clubId,given,given,clubId,given).first<{ok:number}>();
+  return row?.ok?given:"";
 }
 
 export async function GET(request:Request){
@@ -120,20 +182,26 @@ export async function GET(request:Request){
     const result=await db.prepare(`select e.id,e.club_id,e.payload_json from shared_events e where ${condition.sql} order by e.updated_at desc`).bind(...condition.params).all<{id:number;club_id:string;payload_json:string}>();
     const today=istanbulToday(new Date());const now=new Date().toISOString();
     const events=[] as ReturnType<typeof publicEvent>[];
+    const archiveUpdates:D1PreparedStatement[]=[];
     for(const row of result.results||[]){
       if(!Number.isSafeInteger(row.id)||row.id<=0)continue;
       let original:StoredEvent;
       try{original=JSON.parse(row.payload_json) as StoredEvent}catch{continue}
       const event=archivePastEvent(original,today,now);
-      if(event!==original)await db.prepare("update shared_events set payload_json=?,updated_at=? where id=? and club_id=? and payload_json=?").bind(JSON.stringify(event),now,row.id,row.club_id,row.payload_json).run();
+      if(event!==original)archiveUpdates.push(db.prepare("update shared_events set payload_json=?,updated_at=? where id=? and club_id=? and payload_json=?").bind(JSON.stringify(event),now,row.id,row.club_id,row.payload_json));
       events.push(publicEvent(event,row.club_id));
     }
+    if(archiveUpdates.length)await db.batch(archiveUpdates);
     return Response.json(events,{headers:{"cache-control":"no-store"}});
   }catch(error){return identityFailure(error)}
 }
 
 export async function POST(request:Request){
   try{
+    const contentLength=Number(request.headers.get("content-length")||0);
+    if(contentLength>2*1024*1024)throw new ClubAccessError("Etkinlik isteği boyut sınırını aşıyor.",413);
+    const {env}=await import("cloudflare:workers");
+    if(!(await allowRequestShared(env.DB,`events-write:${clientIp(request)}`,120,60_000)))throw new ClubAccessError("Çok fazla etkinlik işlemi yapıldı. Lütfen kısa süre sonra deneyin.",429);
     const body=await request.json() as {events?:unknown;event?:unknown;action?:unknown;eventId?:unknown;status?:unknown;name?:unknown;userId?:unknown;reason?:unknown};
     if(body.action==="response"){
       const identity=await getIdentity(request);
@@ -172,7 +240,9 @@ export async function POST(request:Request){
       const access=await getClubAccess(request);
       if(access.role!=="owner"&&access.role!=="assistant")throw new ClubAccessError("Bu hesapta kulüp yöneticisi yetkisi yok. Yetkili yönetici hesabıyla giriş yapın.",403);
       const now=new Date().toISOString();
-      const liveEvent={...event,liveStartedAt:now};
+      const leadUserId=await resolveOrVerifyGuideUserId(db,access.clubId,event.leadGuideUserId,event.leadGuide);
+      const sweepUserId=await resolveOrVerifyGuideUserId(db,access.clubId,event.sweepGuideUserId,event.sweepGuide);
+      const liveEvent={...sanitizeStoredEvent(event,access.clubId,leadUserId,sweepUserId),liveStartedAt:now};
       await db.prepare("insert into shared_events (id,club_id,payload_json,updated_at) values (?,?,?,?) on conflict(id) do update set payload_json=excluded.payload_json, updated_at=excluded.updated_at where shared_events.club_id=excluded.club_id").bind(eventId,access.clubId,JSON.stringify(liveEvent),now).run();
       const saved=await db.prepare("select club_id,payload_json from shared_events where id=?").bind(eventId).first<{club_id:string;payload_json:string}>();
       if(!saved||saved.club_id!==access.clubId)throw new ClubAccessError("Etkinliğin canlı kaydı doğrulanamadı. Yeniden deneyin.",503);
@@ -199,6 +269,7 @@ export async function POST(request:Request){
       const completed={...existing,published:false,completedAt,...(routePoints&&routePoints.length>1?{routePoints,route:`${existing.name||"Yürüyüş"} · canlı kaydedildi`}:{}),...(Number.isFinite(event.routeDistanceKm)?{routeDistanceKm:Number(event.routeDistanceKm)}:{})};
       const now=new Date().toISOString();
       await db.prepare("update shared_events set payload_json=?,updated_at=? where id=? and club_id=?").bind(JSON.stringify(completed),now,eventId,stored.club_id).run();
+      await applyEventRetentionOnComplete(db,stored.club_id,eventId).catch(()=>undefined);
       return Response.json({ok:true,eventId,completedAt},{headers:{"cache-control":"no-store"}});
     }
     const access=await getClubAccess(request);
@@ -210,12 +281,11 @@ export async function POST(request:Request){
       const db=await getDb();
       const existing=await db.prepare("SELECT club_id FROM shared_events WHERE id=?").bind(eventId).first<{club_id:string}>();
       if(existing&&existing.club_id!==access.clubId)throw new ClubAccessError("Etkinlik numarası başka bir kulüpte kullanılıyor. Etkinliği yenileyip tekrar deneyin.",409);
-      const leadName=String(event.leadGuide||"").trim();
-      const sweepName=String(event.sweepGuide||"").trim();
-      const leadUserId=leadName?await resolveGuideUserId(db,access.clubId,"",leadName):String(event.leadGuideUserId||"").trim();
-      const sweepUserId=sweepName?await resolveGuideUserId(db,access.clubId,"",sweepName):String(event.sweepGuideUserId||"").trim();
-      const published={...event,id:eventId,clubId:access.clubId,published:true,leadGuideUserId:leadUserId||undefined,sweepGuideUserId:sweepUserId||undefined};
-      const publishedAt=String(event.publishedAt||new Date().toISOString());
+      const leadUserId=await resolveOrVerifyGuideUserId(db,access.clubId,event.leadGuideUserId,event.leadGuide);
+      const sweepUserId=await resolveOrVerifyGuideUserId(db,access.clubId,event.sweepGuideUserId,event.sweepGuide);
+      const published=sanitizeStoredEvent({...event,id:eventId,clubId:access.clubId,published:true,leadGuideUserId:leadUserId,sweepGuideUserId:sweepUserId},access.clubId,leadUserId,sweepUserId);
+      published.published=true;
+      const publishedAt=String(event.publishedAt||new Date().toISOString()).slice(0,40);
       await db.prepare("INSERT INTO shared_events (id,club_id,payload_json,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload_json=excluded.payload_json, updated_at=excluded.updated_at WHERE shared_events.club_id=excluded.club_id").bind(eventId,access.clubId,JSON.stringify(published),publishedAt).run();
       const saved=await db.prepare("SELECT club_id,payload_json FROM shared_events WHERE id=?").bind(eventId).first<{club_id:string;payload_json:string}>();
       const storedPublished=saved?JSON.parse(saved.payload_json) as StoredEvent:null;
@@ -266,9 +336,15 @@ export async function POST(request:Request){
       }
       return Response.json({ok:true,userId:targetUserId});
     }
-    const events=(Array.isArray(body.events)?body.events:[]).filter((event):event is StoredEvent=>Boolean(event)&&typeof event==="object"&&Number.isSafeInteger(Number(event.id))&&Number(event.id)>0&&event.point!=="Kişisel rota"&&event.published===true).slice(0,200);
+    const rawEvents=(Array.isArray(body.events)?body.events:[]).filter((event):event is StoredEvent=>Boolean(event)&&typeof event==="object"&&Number.isSafeInteger(Number(event.id))&&Number(event.id)>0&&event.point!=="Kişisel rota"&&event.published===true).slice(0,200);
     const db=await getDb(); const now=new Date().toISOString();
-    for(const event of events){const existing=await db.prepare('SELECT club_id FROM shared_events WHERE id=?').bind(Number(event.id)).first<{club_id:string}>();if(existing&&existing.club_id!==access.clubId)throw new ClubAccessError('Etkinlik numarası başka bir kulüpte kullanılıyor. Etkinliği yenileyip tekrar deneyin.',409)}
+    for(const event of rawEvents){const existing=await db.prepare('SELECT club_id FROM shared_events WHERE id=?').bind(Number(event.id)).first<{club_id:string}>();if(existing&&existing.club_id!==access.clubId)throw new ClubAccessError('Etkinlik numarası başka bir kulüpte kullanılıyor. Etkinliği yenileyip tekrar deneyin.',409)}
+    const events:StoredEvent[]=[];
+    for(const event of rawEvents){
+      const leadUserId=await resolveOrVerifyGuideUserId(db,access.clubId,event.leadGuideUserId,event.leadGuide);
+      const sweepUserId=await resolveOrVerifyGuideUserId(db,access.clubId,event.sweepGuideUserId,event.sweepGuide);
+      events.push(sanitizeStoredEvent(event,access.clubId,leadUserId,sweepUserId));
+    }
     await db.batch(events.map(event=>db.prepare("insert into shared_events (id,club_id,payload_json,updated_at) values (?,?,?,?) on conflict(id) do update set payload_json=excluded.payload_json, updated_at=excluded.updated_at where shared_events.club_id=excluded.club_id").bind(Number(event.id),access.clubId,JSON.stringify(event),now)));
     return Response.json({count:events.length});
   }catch(error){return clubAccessFailure(error)}

@@ -99,26 +99,12 @@ export async function createPhoneAccount(input: { fullName: string; phone: strin
 }
 
 export async function findPhoneAccount(phone: string, db: D1Database, request: typeof fetch = fetch): Promise<{ userId: string; email: string }> {
-  let userId = "";
+  // Only a phone verified through OTP is proof of identity. Self-entered
+  // profiles.phone values must never be used to select an account.
   const verified = await db.prepare("SELECT user_id FROM phone_verifications WHERE phone=? AND status='verified' ORDER BY verified_at DESC LIMIT 2").bind(phone).all<{ user_id: string }>();
   const verifiedIds = [...new Set((verified.results || []).map(row => row.user_id).filter(Boolean))];
   if (verifiedIds.length > 1) throw new PhoneLoginError("Bu telefon numarası birden fazla hesapla eşleşiyor. Lütfen destekle iletişime geçin.", 409);
-  if (verifiedIds[0]) userId = verifiedIds[0];
-  if (!userId) {
-    const adminKey = await getSupabaseAdminKey();
-    const national = phone.replace(/^\+90/, "");
-    const matches = new Set<string>();
-    for (const variant of new Set([phone, `0${national}`, `90${national}`, national])) {
-      try {
-        const response = await request(`${SUPABASE_URL}/rest/v1/profiles?select=id&phone=eq.${encodeURIComponent(variant)}&limit=5`, { headers: adminHeaders(adminKey), signal: AbortSignal.timeout(12000) });
-        if (!response.ok) continue;
-        const rows = await response.json().catch(() => []) as Array<{ id?: string }>;
-        for (const row of rows) if (typeof row?.id === "string" && row.id) matches.add(row.id);
-      } catch { /* Sonraki biçim denenir. */ }
-    }
-    if (matches.size > 1) throw new PhoneLoginError("Bu telefon numarası birden fazla hesapla eşleşiyor. Lütfen destekle iletişime geçin.", 409);
-    userId = [...matches][0] || "";
-  }
+  const userId = verifiedIds[0] || "";
   if (!userId) throw new PhoneLoginError("Bu telefon numarasıyla kayıtlı bir hesap bulunamadı.", 404);
   const adminKey = await getSupabaseAdminKey();
   let response: Response;
@@ -131,6 +117,69 @@ export async function findPhoneAccount(phone: string, db: D1Database, request: t
   const email = String(payload.user?.email || payload.email || "").trim();
   if (!response.ok || !email) throw new PhoneLoginError("Hesap bilgileri alınamadı. Lütfen tekrar deneyin.", 502);
   return { userId, email };
+}
+
+export async function verifySupabasePassword(email: string, password: string): Promise<boolean> {
+  let response: Response;
+  try {
+    response = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+      method: "POST",
+      headers: { "content-type": "application/json", apikey: SUPABASE_PUBLISHABLE_KEY },
+      body: JSON.stringify({ email, password }),
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch {
+    throw new PhoneLoginError("Kimlik servisine ulaşılamadı. Lütfen tekrar deneyin.", 502);
+  }
+  const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+  if (response.ok) {
+    // The throwaway session created just for password verification is revoked.
+    const token = typeof payload.access_token === "string" ? payload.access_token : "";
+    if (token) {
+      void fetch(`${SUPABASE_URL}/auth/v1/logout`, {
+        method: "POST",
+        headers: { apikey: SUPABASE_PUBLISHABLE_KEY, authorization: `Bearer ${token}` },
+      }).catch(() => undefined);
+    }
+    return true;
+  }
+  const raw = String(payload.msg || payload.message || payload.error_description || payload.error || "").toLowerCase();
+  if (response.status === 400 || response.status === 401 || raw.includes("invalid login credentials")) return false;
+  if (response.status === 429 || raw.includes("rate limit")) {
+    throw new PhoneLoginError("Kimlik servisi kısa süreliğine meşgul. Lütfen bir dakika sonra yeniden deneyin.", 429);
+  }
+  throw new PhoneLoginError("Şifre doğrulanamadı. Lütfen tekrar deneyin.", 502);
+}
+
+export async function deleteSupabaseAccount(userId: string): Promise<void> {
+  const adminKey = await getSupabaseAdminKey();
+  const encoded = encodeURIComponent(userId);
+  // Remove Supabase-side onboarding mirrors first: clubs.created_by -> profiles
+  // is a restrictive FK, so a direct auth user deletion would fail while they exist.
+  const deleteRest = async (path: string) => {
+    try {
+      await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+        method: "DELETE",
+        headers: adminHeaders(adminKey),
+        signal: AbortSignal.timeout(12000),
+      });
+    } catch { /* aşağıdaki auth silme adımı sonucu belirler */ }
+  };
+  await deleteRest(`club_members?user_id=eq.${encoded}`);
+  await deleteRest(`clubs?created_by=eq.${encoded}`);
+  await deleteRest(`profiles?id=eq.${encoded}`);
+  let response: Response;
+  try {
+    response = await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${encoded}`, {
+      method: "DELETE",
+      headers: adminHeaders(adminKey),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    throw new PhoneLoginError("Kimlik servisine ulaşılamadı. Lütfen tekrar deneyin.", 502);
+  }
+  if (response.ok || response.status === 404) return;
+  throw new PhoneLoginError("Hesap kimlik servisinden silinemedi. Lütfen tekrar deneyin.", 502);
 }
 
 export async function createSupabaseSessionForEmail(email: string, redirectTo: string, request: typeof fetch = fetch): Promise<SupabaseSession> {

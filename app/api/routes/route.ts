@@ -2,6 +2,7 @@ import {getIdentity,identityFailure} from "../../server-identity";
 import {desc,eq,and,isNull,inArray} from "drizzle-orm";
 import {drizzle} from "drizzle-orm/d1";
 import {savedRoutes} from "../../../db/schema";
+import {allowRequestShared} from "../../rate-limit";
 
 async function getDb(){
   const {env}=await import("cloudflare:workers");
@@ -45,6 +46,8 @@ export async function GET(request:Request){
 export async function POST(request:Request){
   try{
     const user=await getIdentity(request);
+    const {env}=await import("cloudflare:workers");
+    if(!(await allowRequestShared(env.DB,`routes-write:${user.id}`,300,60_000)))return Response.json({error:"Çok fazla rota işlemi yapıldı. Lütfen kısa süre sonra deneyin."},{status:429,headers:{"cache-control":"no-store"}});
     const ownerId=`clean-v433:${user.id}`;
     const body=jsonObject(await request.json());
     const now=new Date().toISOString();
@@ -87,6 +90,8 @@ export async function POST(request:Request){
 export async function DELETE(request:Request){
   try{
     const user=await getIdentity(request);
+    const {env}=await import("cloudflare:workers");
+    if(!(await allowRequestShared(env.DB,`routes-delete:${user.id}`,120,60_000)))return Response.json({error:"Çok fazla rota silme işlemi yapıldı. Lütfen kısa süre sonra deneyin."},{status:429,headers:{"cache-control":"no-store"}});
     const ownerId=`clean-v433:${user.id}`;
     const params=new URL(request.url).searchParams;
     const routeKey=params.get("routeKey");

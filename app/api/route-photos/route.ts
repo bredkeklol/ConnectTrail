@@ -1,5 +1,7 @@
 import {getIdentity,identityFailure,IdentityError} from "../../server-identity";
 import {canAccessEvent,visibleEventCondition} from "../../event-access";
+import {sniffImageType} from "../../club-data-security";
+import {allowRequestShared} from "../../rate-limit";
 
 type RoutePhotoRow={id:string;user_id:string;club_id:string|null;event_id:number|null;route_name:string;owner_id:string|null;owner_name:string|null;owner_role:string|null;guide_name:string|null;r2_key:string;captured_at:string;latitude:number;longitude:number;accuracy:number;altitude:number|null;x:number;y:number;created_at:string};
 const noStore={"cache-control":"no-store"};
@@ -54,9 +56,13 @@ export async function GET(request:Request){
 export async function POST(request:Request){
   try{
     const identity=await getIdentity(request);const env=await runtime();if(!env.DB||!env.BUCKET)throw new IdentityError("Rota fotoğrafı deposuna şu anda ulaşılamıyor.",503);
+    if(!(await allowRequestShared(env.DB,`route-photos-write:${identity.id}`,30,60_000)))throw new IdentityError("Çok fazla fotoğraf yükleme isteği yapıldı. Lütfen kısa süre sonra deneyin.",429);
     const length=Number(request.headers.get("content-length")||0);if(length>12*1024*1024)throw new IdentityError("Fotoğraf isteği boyut sınırını aşıyor.",413);
     const form=await request.formData();const file=form.get("file");const rawMeta=String(form.get("metadata")||"");
     if(!(file instanceof File)||!allowedTypes[file.type]||file.size>8*1024*1024)throw new IdentityError("Geçersiz fotoğraf.",415);
+    const photoBytes=new Uint8Array(await file.arrayBuffer());
+    const detectedType=sniffImageType(photoBytes);
+    if(!detectedType||!allowedTypes[detectedType])throw new IdentityError("Geçersiz fotoğraf.",415);
     let meta:Record<string,unknown>={};try{const parsed=JSON.parse(rawMeta);if(parsed&&typeof parsed==="object"&&!Array.isArray(parsed))meta=parsed as Record<string,unknown>}catch{throw new IdentityError("Fotoğraf bilgileri geçersiz.",400)}
     const routeName=String(meta.routeName||"").trim().slice(0,200);
     const rawEventId=Math.trunc(Number(meta.eventId));const eventId=Number.isFinite(rawEventId)&&rawEventId!==0?rawEventId:null;
@@ -70,7 +76,7 @@ export async function POST(request:Request){
     if(eventId&&eventId>0){if(!(await canAccessEvent(env.DB,eventId,{id:identity.id,email:identity.email})))throw new IdentityError("Bu etkinliğe fotoğraf ekleme yetkiniz yok.",403);const event=await env.DB.prepare("SELECT club_id FROM shared_events WHERE id=?").bind(eventId).first<{club_id:string}>();if(event?.club_id)clubId=event.club_id}
     const id=crypto.randomUUID();const r2Key=`route-photos/${identity.id}/${id}.jpg`;const now=new Date().toISOString();
     const capturedAt=typeof meta.capturedAt==="string"&&meta.capturedAt.trim()?meta.capturedAt.trim().slice(0,40):now;
-    await env.BUCKET.put(r2Key,await file.arrayBuffer(),{httpMetadata:{contentType:file.type,cacheControl:"private, no-store"},customMetadata:{userId:identity.id,eventId:eventId?String(eventId):""}});
+    await env.BUCKET.put(r2Key,photoBytes,{httpMetadata:{contentType:detectedType,cacheControl:"private, no-store"},customMetadata:{userId:identity.id,eventId:eventId?String(eventId):""}});
     const row:RoutePhotoRow={id,user_id:identity.id,club_id:clubId,event_id:eventId,route_name:routeName,owner_id:String(meta.ownerId||"").slice(0,160)||null,owner_name:String(meta.ownerName||"").slice(0,120)||null,owner_role:String(meta.ownerRole||"").slice(0,40)||null,guide_name:String(meta.guideName||"").slice(0,120)||null,r2_key:r2Key,captured_at:capturedAt,latitude,longitude,accuracy,altitude,x,y,created_at:now};
     try{
       await env.DB.prepare("INSERT INTO route_photos (id,user_id,club_id,event_id,route_name,owner_id,owner_name,owner_role,guide_name,r2_key,captured_at,latitude,longitude,accuracy,altitude,x,y,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")

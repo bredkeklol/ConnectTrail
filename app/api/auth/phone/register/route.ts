@@ -1,6 +1,7 @@
 import { ensurePhoneTables } from "../../../../phone-store";
 import { PHONE_MAX_ATTEMPTS, constantTimeEqual, hashOtpCode, normalizeInternationalMobile } from "../../../../phone-verification";
 import { PhoneLoginError, createPhoneAccount, getSupabaseAdminKey } from "../../../../supabase-admin";
+import { jsonWithCookies, sessionCookieHeaders } from "../../../../auth-cookies";
 
 const noStore = { "cache-control": "no-store" };
 const jsonError = (error: string, status: number, extra: Record<string, unknown> = {}) => Response.json({ error, ...extra }, { status, headers: noStore });
@@ -48,7 +49,7 @@ export async function POST(request: Request) {
         "INSERT INTO phone_verifications (user_id,phone,status,code_salt,code_hash,expires_at,attempts,last_sent_at,verified_at,updated_at) VALUES (?,?,'verified',NULL,NULL,NULL,0,0,?,?) ON CONFLICT(user_id) DO UPDATE SET phone=excluded.phone,status='verified',code_salt=NULL,code_hash=NULL,expires_at=NULL,attempts=0,verified_at=excluded.verified_at,updated_at=excluded.updated_at",
       ).bind(userId, phone, now, now).run();
     }
-    return Response.json({ ok: true, verified: true, session }, { headers: noStore });
+    return jsonWithCookies({ ok: true, verified: true }, 200, sessionCookieHeaders(session));
   } catch (error) {
     if (error instanceof PhoneLoginError) return jsonError(error.message, error.status);
     return jsonError("Hesap oluşturulamadı. Lütfen tekrar deneyin.", 502);

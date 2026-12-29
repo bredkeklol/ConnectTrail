@@ -28,8 +28,15 @@ interface R2ObjectBody extends R2Object {
   body: ReadableStream;
 }
 
+interface R2BucketListResult {
+  objects: Array<{ key: string }>;
+  truncated?: boolean;
+  cursor?: string;
+}
+
 interface R2Bucket {
   get(key: string): Promise<R2ObjectBody | null>;
+  list(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<R2BucketListResult>;
   head(key: string): Promise<R2Object | null>;
   put(
     key: string,

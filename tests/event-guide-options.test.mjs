@@ -13,6 +13,9 @@ test('active club participants are available for lead and sweep assignments with
     {name:'Yönetici',member:false},{name:'Aktif Katılımcı',member:true}
   ]);
   assert.equal(buildEventGuideOptions('Yönetici',[],[{name:'Aktif Katılımcı',clubMemberOnly:true,guideEligible:false,userId:'participant-id'}])[1].userId,'participant-id');
+  assert.deepEqual(buildEventGuideOptions('Yönetici',[],[{name:'Yönetici',clubMemberOnly:true,guideEligible:false,userId:'owner-id'}]),[
+    {name:'Yönetici',member:false,userId:'owner-id'}
+  ]);
   assert.deepEqual(buildEventGuideOptions('Yönetici',[],[{name:'katilimci.ornek@gmail.com',userId:'participant-id'}]),[
     {name:'Yönetici',member:false},{name:'Katilimci Ornek',member:true,userId:'participant-id'}
   ]);

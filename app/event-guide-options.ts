@@ -17,6 +17,7 @@ export function buildEventGuideOptions(currentName:string,guides:EventGuideRecor
     const existing=byName.get(key);
     if(existing===undefined){byName.set(key,options.length);options.push({name,member,...(userId?{userId}:{})})}
     else if(!member)options[existing]={name,member:false,...(userId?{userId}:{})};
+    else if(userId&&!options[existing].userId)options[existing]={...options[existing],userId};
   };
   add(currentName,false);
   guides.filter(guide=>!guide.pending&&guide.invitationStatus!=="rejected"&&guide.guideEligible!==false).forEach(guide=>add(String(guide.name||""),false,guide.userId));

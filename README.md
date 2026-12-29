@@ -7,7 +7,7 @@ ConnectTrail (eski adı `patikayolcusu`), doğa yürüyüşü kulüplerinin etki
 - **Uygulama:** Next.js 16 (App Router), React 19, vinext + Vite 8, Tailwind CSS 4, `country-state-city`
 - **Çalışma zamanı:** Cloudflare Workers; veri için D1 (`DB`) ve nesne deposu için R2 (`BUCKET`)
 - **Kimlik doğrulama:** Supabase Auth (e-posta/şifre, doğrulanmış e-posta zorunlu), profil ve ilk kulüp tabloları Supabase Postgres + RLS
-- **ORM / şema:** Drizzle ORM (`drizzle/0000`–`0014` SQLite migration'ları)
+- **ORM / şema:** Drizzle ORM (`drizzle/0000`–`0021` SQLite migration'ları)
 - **Mobil:** Capacitor eklentileri (konum, arka plan konum, dosya, bildirim, paylaşım)
 
 Kaynak kodu `app/` altındadır; API uçları `app/api/*/route.ts` dosyalarındadır.
@@ -69,13 +69,20 @@ Supabase hesap kimliği, profil ve ilk kulüp üyeliğini tutar. Etkinlikler, ca
 
 ## Mimari özeti
 
-- **İstemci (`app/page.tsx`):** Oturum `localStorage` içinde tutulur; API çağrıları `apiFetch` ile `Authorization: Bearer` ve `x-connecttrail-club-id` başlıklarını gönderir. Sunucu oturumu `/api/auth/session` üzerinden HttpOnly `ct_session` çerezine dönüştürülür (harita döşemeleri gibi `<img>` istekleri bu çerezi kullanır).
+- **İstemci (`app/page.tsx`):** Erişim ve yenileme token'ları HttpOnly + Secure + SameSite=Strict `ct_session` / `ct_refresh` çerezlerinde tutulur; `localStorage` yalnızca token'sız kullanıcı özetini saklar. API çağrıları `apiFetch` ile çerez ve `x-connecttrail-request: 1` / `x-connecttrail-club-id` başlıklarını gönderir. Oturum `/api/auth/session` ve `/api/auth/refresh` uçlarıyla yenilenir; eski `localStorage` oturumları ilk açılışta çereze taşınıp yerelden silinir.
 - **Kimlik doğrulama (`app/server-identity.ts`):** Her istekte Supabase `/auth/v1/user` üzerinden token doğrulanır. Giriş telefon numarası + şifre ile yapılır (`/api/auth/phone/login`). Yeni hesap formunda ad, telefon numarası, şifre, hesap türü ve kulüp adı alınır; Netgsm OTP SMS kodu gönderilir, kod doğrulandıktan sonra Supabase hesabı telefon numarasından türetilen dahili adresle sunucuda Admin API (`service_role`, `email_confirm: true`) üzerinden oluşturulur ve oturum açılır (`/api/auth/phone/register`, `/api/auth/phone/register/send`). Public signup kapalıdır; istemci Supabase signup ucunu kullanmaz. Şifre unutulduğunda kayıtlı telefon numarasına Netgsm ile giriş kodu gönderilir; kod doğrulanınca sunucu Supabase `service_role` ile oturum oluşturur (`/api/auth/phone-login/send`, `/api/auth/phone-login/verify`). SMS kodu yalnızca yeni hesap doğrulamasında ve şifre unutulduğunda istenir. İsteğe bağlı olarak Supabase `account_approvals` tablosundan yönetici onayı da kullanılabilir. Cookie tabanlı mutasyonlarda `Origin` kontrolü yapılır.
 - **Kulüp erişimi (`app/club-access-server.ts`):** Kullanıcılar yalnızca açık üyelik kaydı, davet veya yapılandırılmış kulüp sahibi e-postası ile kulübe bağlanır; otomatik üyelik yoktur. Çoklu kulüp seçimi `x-connecttrail-club-id` başlığıyla yapılır.
 - **Etkinlikler (`app/api/events/route.ts`):** Yayınlama/iptal/onaylama kulüp yöneticilerine; canlı başlatma ve tamamlama yöneticilere veya atanmış ana rehbere; katılım yanıtı yalnızca yayındaki açık etkinliklere açıktır. Katılım onayı kullanıcı kimliği ile hedeflenir.
 - **Canlı yürüyüş (`app/api/live-walkers/route.ts`):** Konum, SOS, rota dışı uyarıları, canlı rota ve ayarlar; kulüp yöneticisi/atanmış rehber/onaylı katılımcı yetkileriyle sınırlıdır.
 - **Dış servis proxy'leri:** `/api/walking-route`, `/api/map-tile` ve `/api/route-elevation` kimlik doğrulaması ve hız sınırı uygular.
 - **Gizlilik:** T.C. kimlik numarası `CLUB_DATA_ENCRYPTION_KEY` ile AES-GCM olarak şifrelenir; fotoğraflar özel R2 nesneleridir ve yetki kontrolleriyle sunulur. Kulüp logoları sürümlenmiş genel URL'lerle paylaşılır.
+
+## Çevrimdışı haritalar
+
+- **Döşeme indirme (`app/offline-maps.ts`, `public/sw.js`):** Harita katmanı menüsünden **Çevrimdışı** seçilerek rota çevresi veya mevcut görünüm indirilir. Service worker indirilen döşemeleri, görüntülenen döşemeleri ve uygulama kabuğunu önbelleğe alır; internet yokken kayıtlı oturumla açılır.
+- **MBTiles (`app/offline-mbtiles.ts`):** Aynı pencereden cihazdaki raster `.mbtiles` dosyası (PNG/JPEG/WebP) seçili katmana eklenir. Web'de dosya CacheStorage'da, Capacitor yerel kabuğunda `Filesystem` ile `Directory.Data/ConnectTrail/Maps` altında saklanır. Döşemeler `sql.js` + `public/sql-wasm.wasm` ile okunur ve yalnızca MBTiles kullanıldığında yüklenir; `tiles` tablosu, TMS/XYZ satır düzeni ve `metadata` (ad, zoom, sınırlar, format) desteklenir. Vektör `pbf` dosyaları desteklenmez, dosya başına üst sınır 400 MB'dir.
+- **Harita katmanı çözümlemesi (`app/page.tsx`):** Döşemeler önce MBTiles, sonra indirilen/otomatik önbellek, en son `/api/map-tile` üzerinden çözülür; service worker yoksa (ör. bazı yerel WebView'lar) önbellekteki döşemeler blob URL olarak sunulur. Üretimde kullanılan MBTiles/tile kaynağının çevrimdışı kullanım lisansına uygun olduğundan emin olun.
+- **Yerel HTTP sunucusu (`native/connecttrail-offline-server`, `app/native-offline-server.ts`):** Capacitor 7 eklentisi `@connecttrail/offline-server`, yalnızca `127.0.0.1` üzerinde rastgele bir portta dinleyen bir HTTP sunucusu açar ve native depodaki MBTiles dosyalarını SQLite ile doğrudan okur (`GET /tile/{style}/{z}/{x}/{y}`). WebView tarafında MBTiles önce bu sunucudan blob yüklemeden servis edilir; sunucu yoksa/başlatılamazsa otomatik olarak `sql.js` okuyucusuna düşer. Eksik döşeme 404 döndüğünde harita bileşeni `/api/map-tile` ve sağlayıcı yedeğini dener. Android için loopback cleartext ağ güvenliği yapılandırması eklenti manifestiyle birleşir; iOS'ta `Info.plist` içine `NSAppTransportSecurity → NSAllowsLocalNetworking = true` eklenmelidir. Kurulum ve API ayrıntıları `native/connecttrail-offline-server/README.md` içindedir.
 
 ## Telefon SMS doğrulaması (Netgsm)
 

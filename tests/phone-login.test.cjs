@@ -35,6 +35,7 @@ function setupPhoneLogin({serviceKey='service-key',signupConflict=false,loginInv
       if(name.endsWith('netgsm'))return load('app/netgsm.ts');
       if(name.endsWith('rate-limit'))return load('app/rate-limit.ts');
       if(name.endsWith('phone-verification'))return load('app/phone-verification.ts');
+      if(name.endsWith('auth-cookies'))return load('app/auth-cookies.ts');
       if(name.endsWith('supabase-admin'))return load('app/supabase-admin.ts');
       if(name.endsWith('supabase-auth'))return load('app/supabase-auth.ts');
       throw new Error(name);
@@ -84,7 +85,9 @@ test('forgot-password phone code sends Netgsm OTP and verifies into a Supabase s
   assert.equal(verified.status,200,await verified.clone().text());
   const verifiedBody=await verified.json();
   assert.equal(verifiedBody.verified,true);
-  assert.equal(verifiedBody.session.access_token,'login-access');
+  assert.equal(verifiedBody.session,undefined);
+  assert.match(verified.headers.get('set-cookie')||'',/ct_session=/);
+  assert.match(verified.headers.get('set-cookie')||'',/ct_refresh=/);
 
   const linkCall=s.requests.find(call=>call.url.includes('/auth/v1/admin/generate_link'));
   assert.equal(linkCall.init.headers.apikey,'service-key');
@@ -102,14 +105,18 @@ test('forgot-password phone code sends Netgsm OTP and verifies into a Supabase s
   assert.match((await reused.json()).error,/Önce doğrulama kodu isteyin/);
 });
 
-test('phone login rejects invalid or unregistered numbers before sending SMS',async()=>{
+test('phone login rejects invalid numbers and does not reveal unregistered numbers',async()=>{
   const s=setupPhoneLogin();
   const invalid=await s.send.POST(request('/api/auth/phone-login/send',{phone:'12345'}));
   assert.equal(invalid.status,400);
   const unknown=await s.send.POST(request('/api/auth/phone-login/send',{phone:'+90 555 111 22 33'}));
-  assert.equal(unknown.status,404);
-  assert.match((await unknown.json()).error,/kayıtlı bir hesap bulunamadı/);
+  const unknownBody=await unknown.json();
+  assert.equal(unknown.status,200);
+  assert.equal(unknownBody.ok,true);
+  assert.equal(unknownBody.phone,'+905551112233');
   assert.equal(s.requests.filter(call=>call.url.includes('/sms/v3/send/otp')).length,0);
+  const repeated=await s.send.POST(request('/api/auth/phone-login/send',{phone:'+90 555 111 22 33'}));
+  assert.equal(repeated.status,429);
 });
 
 test('phone login reports missing service role configuration',async()=>{
@@ -142,7 +149,9 @@ test('new accounts require a verified SMS code before phone account is created',
   const registered=await s.register.POST(request('/api/auth/phone/register',{...form,code}));
   assert.equal(registered.status,200,await registered.clone().text());
   const body=await registered.json();
-  assert.equal(body.session.access_token,'login-access');
+  assert.equal(body.session,undefined);
+  assert.match(registered.headers.get('set-cookie')||'',/ct_session=/);
+  assert.match(registered.headers.get('set-cookie')||'',/ct_refresh=/);
   const createCall=s.requests.find(call=>call.url.endsWith('/auth/v1/admin/users'));
   assert.equal(createCall.init.headers.apikey,'service-key');
   assert.equal(createCall.init.headers.authorization,'Bearer service-key');
@@ -158,8 +167,11 @@ test('new accounts require a verified SMS code before phone account is created',
 
   const knownSetup=setupPhoneLogin();
   const knownPhone=await knownSetup.registerSend.POST(request('/api/auth/phone/register/send',{phone:'0532 123 45 67'}));
-  assert.equal(knownPhone.status,409);
-  assert.match((await knownPhone.json()).error,/zaten bir hesap var/);
+  assert.equal(knownPhone.status,200);
+  assert.equal((await knownPhone.json()).ok,true);
+  assert.equal(knownSetup.requests.filter(call=>call.url.includes('/sms/v3/send/otp')).length,0);
+  const knownRepeat=await knownSetup.registerSend.POST(request('/api/auth/phone/register/send',{phone:'0532 123 45 67'}));
+  assert.equal(knownRepeat.status,429);
 
   const duplicateSetup=setupPhoneLogin({signupConflict:true});
   const sentDuplicate=await duplicateSetup.registerSend.POST(request('/api/auth/phone/register/send',{phone:'0532 765 43 21'}));
@@ -207,7 +219,8 @@ test('phone and password login uses the derived phone account email',async()=>{
   const s=setupPhoneLogin({serviceKey:''});
   const loggedIn=await s.login.POST(request('/api/auth/phone/login',{phone:'0532 123 45 67',password:'password123'}));
   assert.equal(loggedIn.status,200,await loggedIn.clone().text());
-  assert.equal((await loggedIn.json()).session.access_token,'login-access');
+  assert.equal((await loggedIn.json()).session,undefined);
+  assert.match(loggedIn.headers.get('set-cookie')||'',/ct_session=/);
   const loginCall=s.requests.find(call=>call.url.includes('/auth/v1/token?grant_type=password'));
   assert.deepEqual(loginCall.body,{email:'905321234567@phone.connecttrail.app',password:'password123'});
 

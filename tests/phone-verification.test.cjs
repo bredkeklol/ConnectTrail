@@ -52,6 +52,7 @@ function setupNetgsm(){
     if(cache[file])return cache[file];
     const module={exports:{}};
     const requireMock=name=>{
+      if(name.endsWith('auth-cookies'))return load('app/auth-cookies.ts');
       if(name==='cloudflare:workers')return{env};
       if(name.endsWith('server-identity'))return{
         IdentityError:class IdentityError extends Error{constructor(message,status=401){super(message);this.status=status}},

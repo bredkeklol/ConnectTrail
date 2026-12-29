@@ -33,12 +33,10 @@ function userMessageForNetgsmError(status: number, code: string, message: string
   return message ? `SMS gönderilemedi: ${message}` : "SMS gönderilemedi. Lütfen tekrar deneyin.";
 }
 
-export async function getNetgsmAccessToken(db: D1Database, forceRefresh = false): Promise<string> {
-  const env = await runtime();
-  const row = await db.prepare("SELECT access_token,refresh_token,expires_at FROM netgsm_tokens WHERE id='default'").bind().first<TokenRow>();
-  const now = Date.now();
-  if (!forceRefresh && row?.access_token && row.expires_at > now + 60_000) return row.access_token;
-  const refreshToken = row?.refresh_token?.trim() || env.NETGSM_REFRESH_TOKEN?.trim();
+let refreshInFlight: Promise<string> | null = null;
+
+async function refreshNetgsmAccessToken(db: D1Database, existingRefreshToken: string | null | undefined, now: number, env: NetgsmEnv): Promise<string> {
+  const refreshToken = existingRefreshToken?.trim() || env.NETGSM_REFRESH_TOKEN?.trim();
   if (!refreshToken) throw new NetgsmConfigError("Netgsm API anahtarı yapılandırılmamış (NETGSM_REFRESH_TOKEN).");
   const response = await fetch(NETGSM_TOKEN_URL, {
     method: "POST",
@@ -58,9 +56,19 @@ export async function getNetgsmAccessToken(db: D1Database, forceRefresh = false)
   const expiresIn = typeof payload.expires_in === "number" && Number.isFinite(payload.expires_in) ? payload.expires_in : 86_400;
   const expiresAt = now + Math.max(60, expiresIn) * 1000;
   await db.prepare(
-    "INSERT INTO netgsm_tokens (id,access_token,refresh_token,expires_at,updated_at) VALUES ('default',?,?,?,?) ON CONFLICT(id) DO UPDATE SET access_token=excluded.access_token,refresh_token=excluded.refresh_token,expires_at=excluded.expires_at,updated_at=excluded.updated_at",
+    "INSERT INTO netgsm_tokens (id,access_token,refresh_token,expires_at,updated_at) VALUES ('default',?,?,?,?) ON CONFLICT(id) DO UPDATE SET access_token=excluded.access_token, refresh_token=excluded.refresh_token, expires_at=excluded.expires_at, updated_at=excluded.updated_at",
   ).bind(payload.access_token, nextRefresh, expiresAt, now).run();
   return payload.access_token;
+}
+
+export async function getNetgsmAccessToken(db: D1Database, forceRefresh = false): Promise<string> {
+  const env = await runtime();
+  const row = await db.prepare("SELECT access_token,refresh_token,expires_at FROM netgsm_tokens WHERE id='default'").bind().first<TokenRow>();
+  const now = Date.now();
+  if (!forceRefresh && row?.access_token && row.expires_at > now + 60_000) return row.access_token;
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = refreshNetgsmAccessToken(db, row?.refresh_token, now, env).finally(() => { refreshInFlight = null; });
+  return refreshInFlight;
 }
 
 async function discoverNetgsmSender(token: string, env: NetgsmEnv): Promise<string> {

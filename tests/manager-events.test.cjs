@@ -21,6 +21,8 @@ function loadEventsRoute(role='owner'){
       if(name.endsWith('club-access-server'))return{getClubAccess:async request=>{assert.equal(request.headers.get('x-connecttrail-club-id'),'club-a');return{role,clubId:'club-a',db}},clubAccessFailure:error=>Response.json({error:error.message},{status:error.status||503}),ClubAccessError:class ClubAccessError extends Error{constructor(message,status){super(message);this.status=status}}};
       if(name.endsWith('event-access'))return load('app/event-access.ts');
       if(name.endsWith('past-event-archive'))return{archivePastEvent:event=>event,istanbulToday:()=> '2026-11-11'};
+      if(name.endsWith('live-retention'))return{applyEventRetentionOnComplete:async()=>{}};
+      if(name.endsWith('rate-limit'))return{allowRequestShared:async()=>true,clientIp:()=> 'test'};
       if(name==='cloudflare:workers')return{env:{DB:db}};
       throw new Error(`Unexpected import ${name}`);
     },Request,Response,URL,Date,AbortSignal,fetch});

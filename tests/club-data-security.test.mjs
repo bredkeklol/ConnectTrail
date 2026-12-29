@@ -15,8 +15,10 @@ test("club identity is encrypted at rest and decrypts only with its secret key",
 });
 
 test("profile photo parser accepts supported images and rejects other formats",()=>{
-  const parsed=parseProfilePhoto("data:image/jpeg;base64,SGVsbG8=");
+  const jpeg=Buffer.from([0xFF,0xD8,0xFF,0xE0,0x00,0x10,0x4A,0x46]).toString("base64");
+  const parsed=parseProfilePhoto(`data:image/jpeg;base64,${jpeg}`);
   assert.equal(parsed.contentType,"image/jpeg");
-  assert.equal(new TextDecoder().decode(parsed.bytes),"Hello");
+  assert.deepEqual(Array.from(parsed.bytes.subarray(0,4)),[0xFF,0xD8,0xFF,0xE0]);
+  assert.throws(()=>parseProfilePhoto("data:image/jpeg;base64,SGVsbG8="),/Geçerli bir profil fotoğrafı/);
   assert.throws(()=>parseProfilePhoto("data:image/svg+xml;base64,PHN2Zz4="),/Geçerli bir profil fotoğrafı/);
 });

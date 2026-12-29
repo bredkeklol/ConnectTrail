@@ -1,4 +1,5 @@
 import {getClubAccess,clubAccessFailure,ClubAccessError} from '../../club-access-server';
+import {allowRequestShared} from '../../rate-limit';
 export async function GET(request:Request){try{
  const access=await getClubAccess(request);
  const assistants=access.role==='owner'?(await access.db.prepare(`SELECT m.email,m.user_id AS userId,m.created_at AS createdAt,
@@ -15,6 +16,7 @@ export async function GET(request:Request){try{
 export async function POST(request:Request){try{
  const access=await getClubAccess(request);
  if(access.role!=='owner')throw new ClubAccessError('Yalnızca kulüp sahibi yardımcı ekleyebilir veya kaldırabilir.',403);
+ if(!(await allowRequestShared(access.db,`club-access-write:${access.userId}`,60,60_000)))throw new ClubAccessError('Çok fazla yetki değişikliği isteği yapıldı.',429);
  const body=await request.json() as {email?:string;userId?:string;action?:string};
  const email=String(body.email||'').trim().toLowerCase();
  const userId=String(body.userId||'').trim();

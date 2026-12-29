@@ -1,4 +1,5 @@
 import {getIdentity} from '../../server-identity';
+import {allowRequestShared} from '../../rate-limit';
 import {ClubAccessError,clubAccessFailure} from '../../club-access-server';
 import {decryptClubIdentity,encryptClubIdentity,parseProfilePhoto} from '../../club-data-security';
 import {supabaseLoadAccountProfile,supabaseSaveAccountProfile,supabaseUpdateUserMetadata} from '../../supabase-auth';
@@ -43,6 +44,7 @@ export async function POST(request:Request){
     const length=Number(request.headers.get('content-length')||0);if(length>8*1024*1024)throw new ClubAccessError('İstek 8 MB boyut sınırını aşıyor.',413);
     const body=await request.json() as {name?:unknown;phone?:unknown;countryCode?:unknown;email?:unknown;identity?:unknown;photo?:unknown;gender?:unknown};
     const identity=await getIdentity(request);const env=await runtime();const db=env.DB;if(!db)throw new ClubAccessError('Profil bilgilerine şu anda ulaşılamıyor.',503);
+    if(!(await allowRequestShared(db,`member-profile-write:${identity.id}`,60,60_000)))throw new ClubAccessError('Çok fazla profil güncelleme isteği yapıldı.',429);
     const name=String(body.name||'').trim().slice(0,120);const phone=String(body.phone||'').trim().slice(0,40);const countryCode=String(body.countryCode||'TR').trim().slice(0,2).toUpperCase();const email=identity.email.trim().slice(0,254).toLowerCase();const nationalId=String(body.identity||'').trim().slice(0,24);
     if(!name||normalizePhone(phone).length<4||normalizePhone(phone).length>15)throw new ClubAccessError('Ad soyad ve geçerli telefon numarası gerekli.',400);
     if(countryCode==='TR'&&nationalId&&!/^\d{11}$/.test(nationalId))throw new ClubAccessError('T.C. kimlik numarası 11 rakam olmalıdır.',400);

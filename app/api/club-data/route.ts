@@ -1,5 +1,6 @@
 import {getClubAccess,clubAccessFailure,ClubAccessError} from "../../club-access-server";
-import {decryptClubIdentity,encryptClubIdentity,parseProfilePhoto} from "../../club-data-security";
+import {decryptClubIdentity,encryptClubIdentity,maskIdentity,parseProfilePhoto} from "../../club-data-security";
+import {allowRequestShared} from "../../rate-limit";
 
 type ClubRecord={id:string;kind:string;payload_json:string;target_user_id:string|null;target_phone:string|null;created_at:string;updated_at:string};
 type RecordPayload={id?:string|number;[key:string]:unknown};
@@ -14,23 +15,25 @@ async function findGuide(access:Awaited<ReturnType<typeof getClubAccess>>,digits
   const ids=access.clubId==='primary-club-clean-v433'?[guideId(access.clubId,digits),`guide:${digits}`]:[guideId(access.clubId,digits)];
   return access.db.prepare(`SELECT id,payload_json,target_user_id,target_phone FROM club_records_clean_v535 WHERE club_id=? AND kind='guide' AND id IN (${ids.map(()=>'?').join(',')}) LIMIT 1`).bind(access.clubId,...ids).first<{id:string;payload_json:string;target_user_id:string|null;target_phone:string|null}>();
 }
-async function publicGuide(row:ClubRecord,secret:string,clubId:string){
+async function publicGuide(row:ClubRecord,secret:string,clubId:string,revealIdentity:boolean){
   const guide=JSON.parse(row.payload_json) as RecordPayload;
   const identityCiphertext=String(guide.identityCiphertext||"");
   const photoKey=String(guide.photoKey||"");
   const safe={...guide};delete safe.identityCiphertext;delete safe.photoKey;
-  return {...safe,userId:row.target_user_id||String(safe.userId||"")||undefined,identity:await decryptClubIdentity(identityCiphertext,secret),photo:photoKey?photoUrl(row.id,clubId):"",profileSynced:Boolean(guide.profileSynced)} as RecordPayload;
+  const identity=await decryptClubIdentity(identityCiphertext,secret);
+  return {...safe,userId:row.target_user_id||String(safe.userId||"")||undefined,identity:revealIdentity?identity:maskIdentity(identity),identityMasked:Boolean(identity)&&!revealIdentity,photo:photoKey?photoUrl(row.id,clubId):"",profileSynced:Boolean(guide.profileSynced)} as RecordPayload;
 }
 
 async function listRecords(access:Awaited<ReturnType<typeof getClubAccess>>){
   const {results=[]}=await access.db.prepare("SELECT id,kind,payload_json,target_user_id,target_phone,created_at,updated_at FROM club_records_clean_v535 WHERE club_id=? ORDER BY updated_at DESC LIMIT 1000").bind(access.clubId).all<ClubRecord>();
   const rows=results||[];
   const isManager=access.role==="owner"||access.role==="assistant";
+  const revealIdentity=access.role==="owner";
   const verifiedPhone=normalizePhone(access.phone||"");
   const visible=rows.filter(row=>row.kind==="announcement"&&(!row.target_user_id||row.target_user_id===access.userId)||isManager&&row.kind!=="announcement"||row.kind==="invitation"&&(row.target_user_id===access.userId||Boolean(verifiedPhone&&normalizePhone(row.target_phone||"")===verifiedPhone)||String((JSON.parse(row.payload_json) as RecordPayload).email||"").trim().toLowerCase()===access.email));
   const decode=(kind:string)=>visible.filter(row=>row.kind===kind).flatMap(row=>{try{return[JSON.parse(row.payload_json) as RecordPayload]}catch{return[]}});
   const secret=isManager&&rows.some(row=>row.kind==="guide")?await getEncryptionSecret():"";
-  const guides=isManager?await Promise.all(rows.filter(row=>row.kind==="guide").map(row=>publicGuide(row,secret,access.clubId))):[];
+  const guides=isManager?await Promise.all(rows.filter(row=>row.kind==="guide").map(row=>publicGuide(row,secret,access.clubId,revealIdentity))):[];
   let members:Array<RecordPayload & {name:string;phone:string;email:string;pending:boolean;invitationStatus:"accepted";clubMemberOnly:boolean;guideEligible:boolean;userId?:string}>=[];
   if(isManager){
     const memberRows=await access.db.prepare(`SELECT m.user_id AS userId,m.email,r.payload_json,p.id AS profileId,p.payload_json AS profileJson,
@@ -51,7 +54,7 @@ async function listRecords(access:Awaited<ReturnType<typeof getClubAccess>>){
       if(identityCiphertext&&!profileSecret)profileSecret=await getEncryptionSecret();
       const identity=identityCiphertext?await decryptClubIdentity(identityCiphertext,profileSecret):"";
       const photoKey=String(profile.photoKey||"");
-      return {name:String(profile.name||application.name||row.responseName||row.email),phone:String(profile.phone||application.phone||""),email:String(profile.email||row.email),countryCode:String(profile.countryCode||""),identity,photo:photoKey&&row.profileId?memberPhotoUrl(row.profileId,access.clubId):"",profileSynced:Boolean(row.profileJson),updatedAt:String(profile.updatedAt||""),pending:false,invitationStatus:"accepted" as const,clubMemberOnly:true,guideEligible:false,userId:row.userId||undefined};
+      return {name:String(profile.name||application.name||row.responseName||row.email),phone:String(profile.phone||application.phone||""),email:String(profile.email||row.email),countryCode:String(profile.countryCode||""),identity:revealIdentity?identity:maskIdentity(identity),identityMasked:Boolean(identity)&&!revealIdentity,photo:photoKey&&row.profileId?memberPhotoUrl(row.profileId,access.clubId):"",profileSynced:Boolean(row.profileJson),updatedAt:String(profile.updatedAt||""),pending:false,invitationStatus:"accepted" as const,clubMemberOnly:true,guideEligible:false,userId:row.userId||undefined};
     }));
   }
   let memberProfile:RecordPayload|null=null;
@@ -99,6 +102,7 @@ export async function GET(request:Request){
 export async function POST(request:Request){
   try{
     const access=await getClubAccess(request);
+    if(!(await allowRequestShared(access.db,`club-data-write:${access.userId}`,120,60_000)))throw new ClubAccessError("Çok fazla kulüp işlemi yapıldı. Lütfen kısa süre sonra deneyin.",429);
     const length=Number(request.headers.get("content-length")||0);if(length>8*1024*1024)throw new ClubAccessError("İstek 8 MB boyut sınırını aşıyor.",413);
     const body=await request.json() as {action?:string;title?:string;message?:string;recipients?:number;name?:string;phone?:string;userId?:string;eventId?:number;clubName?:string;invitationId?:string|number;status?:string;announcements?:Array<Record<string,unknown>>;guides?:Array<Record<string,unknown>>;invitations?:Array<Record<string,unknown>>;countryCode?:string;email?:string;identity?:string;photo?:string;event?:string;organization?:number;guidance?:number;safety?:number;routeMatch?:number;satisfaction?:number;comment?:string};
     const manager=access.role==="owner"||access.role==="assistant";

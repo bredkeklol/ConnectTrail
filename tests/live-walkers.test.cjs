@@ -40,6 +40,7 @@ function setup(){
       if(name.endsWith('club-access-server'))return{getClubDirectory:async()=>null};
       if(name.endsWith('live-safety'))return load('app/live-safety.ts');
       if(name.endsWith('live-settings'))return load('app/live-settings.ts');
+      if(name.endsWith('rate-limit'))return load('app/rate-limit.ts');
       throw new Error(name);
     };
     vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{
@@ -59,7 +60,7 @@ test('guide shares walked route and avatar with participants',async()=>{
   const guideUpdate=await s.api.POST(new Request('https://app.example/api/live-walkers',{method:'POST',headers:auth('guide-token'),body:JSON.stringify({
     eventId:501,name:'Rehber',lat:41.01,lon:29.01,
     routePoints:[{lat:41.01,lon:29.01},{lat:41.02,lon:29.02}],trackStartedAt:Date.now()-60000,
-    photo:'data:image/jpeg;base64,QQ==',
+    photo:'data:image/jpeg;base64,/9j/4A==',
   })}));
   assert.equal(guideUpdate.status,200,await guideUpdate.clone().text());
 
@@ -81,7 +82,7 @@ test('guide shares walked route and avatar with participants',async()=>{
   const avatarResponse=await s.api.GET(new Request('https://app.example/api/live-walkers?eventId=501&avatar=guide-id',{headers:auth('participant-token')}));
   assert.equal(avatarResponse.status,200);
   assert.equal(avatarResponse.headers.get('content-type'),'image/jpeg');
-  assert.equal((await avatarResponse.arrayBuffer()).byteLength,1);
+  assert.equal((await avatarResponse.arrayBuffer()).byteLength,4);
 });
 
 test('track endpoint returns planned-route fallback marker when the guide has not shared a track yet',async()=>{
@@ -142,6 +143,17 @@ test('off-route threshold settings are saved by the lead guide and read by parti
   assert.equal(overLimit.status,200,await overLimit.clone().text());
   const forbidden=await s.api.POST(new Request('https://app.example/api/live-walkers',{method:'POST',headers:auth('participant-token'),body:JSON.stringify({eventId:501,action:'settings',offRouteLimit:20,dataSendInterval:5})}));
   assert.equal(forbidden.status,403);
+});
+
+test('a matching display name alone never grants lead-guide settings access',async()=>{
+  const s=setup();
+  s.sqlite.prepare('UPDATE shared_events SET payload_json=? WHERE id=501').run(JSON.stringify({id:501,name:'Canlı Yürüyüş',published:true,leadGuide:'Gönüllü Rehber'}));
+  const now=new Date().toISOString();
+  s.sqlite.prepare('INSERT INTO club_memberships (id,club_id,user_id,email,role,status,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)').run('m-participant','club-a','participant-id','participant@example.com','member','active','test',now);
+  s.sqlite.prepare('INSERT INTO club_records_clean_v535 (id,club_id,kind,payload_json,target_user_id,target_phone,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)').run('profile-participant','club-a','member_profile',JSON.stringify({name:'Gönüllü Rehber'}),'participant-id',null,'participant-id',now,now);
+  s.sqlite.prepare('INSERT INTO club_records_clean_v535 (id,club_id,kind,payload_json,target_user_id,target_phone,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)').run('guide-participant','club-a','guide',JSON.stringify({name:'Gönüllü Rehber'}),'participant-id',null,'owner-id',now,now);
+  const save=await s.api.POST(new Request('https://app.example/api/live-walkers',{method:'POST',headers:auth('participant-token'),body:JSON.stringify({eventId:501,action:'settings',offRouteLimit:5,dataSendInterval:10})}));
+  assert.equal(save.status,403,await save.clone().text());
 });
 
 test('participants cannot upload a shared guide route',async()=>{

@@ -1,5 +1,6 @@
 import {clubAccessFailure,createClub,getClubDirectory,getPublicClubDirectory} from '../../club-access-server';
 import {IdentityError} from '../../server-identity';
+import {allowRequestShared} from '../../rate-limit';
 
 export async function GET(request:Request){
   try{
@@ -17,6 +18,7 @@ export async function GET(request:Request){
 export async function POST(request:Request){
   try{
     const directory=await getClubDirectory(request);
+    if(!(await allowRequestShared(directory.db,`clubs-create:${directory.user.id}`,10,60_000)))throw new IdentityError("Çok fazla kulüp oluşturma isteği yapıldı. Lütfen kısa süre sonra deneyin.",429);
     const body=await request.json() as {name?:unknown;ensureExisting?:unknown};
     const name=String(body.name||"").trim();
     if(name.length<2||name.length>120)throw new IdentityError('Kulüp adı 2 ile 120 karakter arasında olmalı.',400);

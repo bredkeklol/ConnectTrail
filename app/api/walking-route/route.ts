@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 import { enrichTerrainElevation } from "../../terrain-elevation";
 import { getIdentity, identityFailure, IdentityError } from "../../server-identity";
-import { allowRequest } from "../../rate-limit";
+import { allowRequestShared } from "../../rate-limit";
 
 type RoutePoint = { lat: number; lon: number; ele?: number };
 
 export async function POST(request: Request) {
   try {
     const identity = await getIdentity(request);
-    if (!allowRequest(`walking-route:${identity.id}`, 120, 60_000)) {
+    const { env: runtimeEnv } = await import("cloudflare:workers");
+    if (!(await allowRequestShared(runtimeEnv.DB, `walking-route:${identity.id}`, 120, 60_000))) {
       return NextResponse.json({ error: "Rota hesaplama istekleri çok sık. Lütfen kısa süre sonra yeniden deneyin" }, { status: 429, headers: { "cache-control": "no-store" } });
     }
     const body = await request.json() as { points?: RoutePoint[]; activity?: "walk" | "run" | "bike" };
@@ -17,10 +18,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "En az iki geçerli rota noktası gerekli" }, { status: 400 });
     }
     const activity = body.activity === "bike" ? "bike" : body.activity === "run" ? "run" : "walk";
-    const { env } = await import("cloudflare:workers");
-    const accessToken = (env as unknown as { MAPBOX_ACCESS_TOKEN?: string }).MAPBOX_ACCESS_TOKEN?.trim() || process.env.MAPBOX_ACCESS_TOKEN?.trim();
-
-
+    const accessToken = runtimeEnv.MAPBOX_ACCESS_TOKEN?.trim() || process.env.MAPBOX_ACCESS_TOKEN?.trim();
     const profile = activity === "bike" ? "cycling" : "walking";
     const coordinates = points.map(point => `${point.lon},${point.lat}`).join(";");
     const url = new URL(accessToken ? `https://api.mapbox.com/directions/v5/mapbox/${profile}/${coordinates}` : `https://routing.openstreetmap.de/routed-${activity === "bike" ? "bike" : "foot"}/route/v1/${activity === "bike" ? "bike" : "foot"}/${coordinates}`);
@@ -34,7 +32,7 @@ export async function POST(request: Request) {
     const selectedRoute = data.routes?.[0];
     const routed = (selectedRoute?.geometry?.coordinates || []).map(coordinate => ({ lat: Number(coordinate[1]), lon: Number(coordinate[0]) }));
     if (routed.length < 2) return NextResponse.json({ error: "Yürünebilir bağlantı bulunamadı" }, { status: 422 });
-    const routedWithElevation = await enrichTerrainElevation(routed, accessToken);
+    const routedWithElevation = await enrichTerrainElevation(routed, accessToken, new URL(request.url).origin);
     return NextResponse.json({ points: routedWithElevation, distanceKm: Number(((selectedRoute?.distance || 0) / 1000).toFixed(3)), durationSeconds: Number(selectedRoute?.duration || 0), profile, activity });
   } catch (error) {
     if (error instanceof IdentityError) return identityFailure(error);

@@ -28,9 +28,23 @@ export async function decodeTerrariumPng(buffer:ArrayBuffer):Promise<TerrainTile
   let cursor=0;
   for(const chunk of idat){compressed.set(chunk,cursor);cursor+=chunk.length}
   const stream=new Blob([compressed.buffer]).stream().pipeThrough(new DecompressionStream("deflate"));
-  const inflated=new Uint8Array(await new Response(stream).arrayBuffer());
   const stride=width*channels;
-  if(inflated.length!==height*(stride+1))throw new Error("Invalid terrain pixels");
+  const expectedLength=height*(stride+1);
+  const reader=stream.getReader();
+  const chunks:Uint8Array[]=[];
+  let totalLength=0;
+  while(true){
+    const {done,value}=await reader.read();
+    if(done)break;
+    if(!value)continue;
+    totalLength+=value.byteLength;
+    if(totalLength>expectedLength){await reader.cancel().catch(()=>undefined);throw new Error("Invalid terrain pixels");}
+    chunks.push(value);
+  }
+  if(totalLength!==expectedLength)throw new Error("Invalid terrain pixels");
+  const inflated=new Uint8Array(totalLength);
+  let writeOffset=0;
+  for(const chunk of chunks){inflated.set(chunk,writeOffset);writeOffset+=chunk.byteLength;}
   const pixels=new Uint8Array(height*stride);
   for(let y=0;y<height;y++){
     const filter=inflated[y*(stride+1)];
@@ -50,7 +64,30 @@ export async function decodeTerrariumPng(buffer:ArrayBuffer):Promise<TerrainTile
   return {pixels,width,height,channels};
 }
 
-async function mapzenElevations(points:TerrainPoint[]):Promise<Array<number|null>>{
+async function cachedFetch(url: string, cacheOrigin?: string) {
+  const cacheStorage = typeof caches !== "undefined" ? caches as CacheStorage & { default?: Cache } : null;
+  const cache = cacheStorage?.default;
+  const cacheKey = cache && cacheOrigin ? new Request(`${cacheOrigin}/__connecttrail/terrain/${encodeURIComponent(url)}`, { method: "GET" }) : null;
+  if (cache && cacheKey) {
+    try {
+      const hit = await cache.match(cacheKey);
+      if (hit) return hit;
+    } catch { /* önbellek okunamazsa ağdan devam */ }
+  }
+  const response = await fetch(url, { signal: AbortSignal.timeout(12000) });
+  if (cache && cacheKey && response.ok) {
+    try {
+      const headers = new Headers();
+      const contentType = response.headers.get("content-type");
+      if (contentType) headers.set("content-type", contentType);
+      headers.set("cache-control", "public, max-age=86400");
+      await cache.put(cacheKey, new Response(response.clone().body, { status: 200, headers }));
+    } catch { /* önbellek yazılamazsa yanıt yine döner */ }
+  }
+  return response;
+}
+
+async function mapzenElevations(points:TerrainPoint[],cacheOrigin?:string):Promise<Array<number|null>>{
   const zoom=12,scale=2**zoom;
   const locations=points.map(point=>{
     const x=(point.lon+180)/360*scale;
@@ -64,7 +101,7 @@ async function mapzenElevations(points:TerrainPoint[]):Promise<Array<number|null
     if(!tiles.has(key))tiles.set(key,(async()=>{
       for(const origin of ["https://s3.amazonaws.com/elevation-tiles-prod","https://elevation-tiles-prod.s3.amazonaws.com"]){
         try{
-          const response=await fetch(`${origin}/terrarium/${zoom}/${key}.png`,{signal:AbortSignal.timeout(12000)});
+          const response=await cachedFetch(`${origin}/terrarium/${zoom}/${key}.png`,cacheOrigin);
           if(response.ok)return await decodeTerrariumPng(await response.arrayBuffer());
         }catch{}
       }
@@ -80,13 +117,13 @@ async function mapzenElevations(points:TerrainPoint[]):Promise<Array<number|null
   return values;
 }
 
-async function mapboxElevations(points:TerrainPoint[],accessToken:string):Promise<number[]>{
+async function mapboxElevations(points:TerrainPoint[],accessToken:string,cacheOrigin?:string):Promise<number[]>{
   return Promise.all(points.map(async point=>{
     const url=new URL(`https://api.mapbox.com/v4/mapbox.mapbox-terrain-v2/tilequery/${point.lon},${point.lat}.json`);
     url.searchParams.set("access_token",accessToken);
     url.searchParams.set("layers","contour");
     url.searchParams.set("limit","1");
-    const response=await fetch(url,{headers:{accept:"application/json"},signal:AbortSignal.timeout(12000),cache:"no-store"});
+    const response=await cachedFetch(url.href,cacheOrigin);
     if(!response.ok)throw new Error("Terrain query failed");
     const data=await response.json() as {features?:Array<{properties?:{ele?:number}}>};
     const elevation=data.features?.[0]?.properties?.ele;
@@ -95,15 +132,15 @@ async function mapboxElevations(points:TerrainPoint[],accessToken:string):Promis
   }));
 }
 
-export async function enrichTerrainElevation(points:TerrainPoint[],accessToken?:string):Promise<TerrainPoint[]>{
+export async function enrichTerrainElevation(points:TerrainPoint[],accessToken?:string,cacheOrigin?:string):Promise<TerrainPoint[]>{
   if(points.length<2)return points;
   const sampleCount=Math.min(32,points.length);
   const indexes=Array.from({length:sampleCount},(_,index)=>Math.round(index*(points.length-1)/(sampleCount-1)));
   try{
     const samples=indexes.map(index=>points[index]);
     let elevations:Array<number|null>;
-    if(accessToken){try{elevations=await mapboxElevations(samples,accessToken)}catch{elevations=await mapzenElevations(samples)}}
-    else elevations=await mapzenElevations(samples);
+    if(accessToken){try{elevations=await mapboxElevations(samples,accessToken,cacheOrigin)}catch{elevations=await mapzenElevations(samples,cacheOrigin)}}
+    else elevations=await mapzenElevations(samples,cacheOrigin);
     const known=indexes.flatMap((routeIndex,sampleIndex)=>{
       const elevation=elevations[sampleIndex];
       return elevation===null?[]:[{index:routeIndex,elevation}];

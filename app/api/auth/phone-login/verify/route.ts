@@ -1,5 +1,6 @@
 import { ensurePhoneTables } from "../../../../phone-store";
 import { PhoneLoginError, createSupabaseSessionForEmail } from "../../../../supabase-admin";
+import { jsonWithCookies, sessionCookieHeaders } from "../../../../auth-cookies";
 import {
   PHONE_MAX_ATTEMPTS,
   constantTimeEqual,
@@ -52,7 +53,7 @@ export async function POST(request: Request) {
     ).bind(row.user_id, phone, now, now).run();
     const redirectTo = `${new URL(request.url).origin}/`;
     const session = await createSupabaseSessionForEmail(row.email, redirectTo);
-    return Response.json({ ok: true, verified: true, phone, session }, { headers: noStore });
+    return jsonWithCookies({ ok: true, verified: true, phone }, 200, sessionCookieHeaders(session));
   } catch (error) {
     if (error instanceof PhoneLoginError) return jsonError(error.message, error.status);
     return jsonError("Giriş yapılamadı. Lütfen tekrar deneyin.", 502);
